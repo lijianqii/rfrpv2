@@ -968,7 +968,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "rfrp-bin"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -988,7 +988,7 @@ dependencies = [
 
 [[package]]
 name = "rfrp-common"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "criterion",
@@ -1011,7 +1011,7 @@ dependencies = [
 
 [[package]]
 name = "rfrpc"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -1031,7 +1031,7 @@ dependencies = [
 
 [[package]]
 name = "rfrps"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "base64",
  "bytes",

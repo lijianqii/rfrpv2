@@ -17,8 +17,9 @@
 __pycache__/
 *.pyc
 
-# pi agent session dir
+# agent session dirs
 .pi/
+.commandcode/
 
 # Release artifacts
 /dist/

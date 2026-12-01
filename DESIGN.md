@@ -176,8 +176,8 @@ ls target/x86_64-pc-windows-gnu/release/rfrp.exe
 
 | 产物 | Target | 文件 |
 |------|--------|------|
-| Linux 动态 | `x86_64-unknown-linux-gnu` | `rfrp-0.1.0-x86_64-linux-gnu.tar.gz` |
-| Windows | `x86_64-pc-windows-gnu` | `rfrp-0.1.0-x86_64-windows-gnu.zip`（含 `rfrp.exe`） |
+| Linux 动态 | `x86_64-unknown-linux-gnu` | `rfrp-0.2.0-x86_64-linux-gnu.tar.gz` |
+| Windows | `x86_64-pc-windows-gnu` | `rfrp-0.2.0-x86_64-windows-gnu.zip`（含 `rfrp.exe`） |
 
 - 全部产物在 Debian 开发机上一次构建产出，无需 Windows 环境。
 - Windows 产物通过 `file` 命令确认格式：`PE32+ executable for MS Windows (console) x86-64`。
@@ -587,7 +587,7 @@ rfrp/
 ### 7.3 CLI 形态
 
 ```
-rfrp 0.1.0 — Rust Fast Reverse Proxy
+rfrp 0.2.0 — Rust Fast Reverse Proxy
 
 USAGE:
     rfrp <SUBCOMMAND>

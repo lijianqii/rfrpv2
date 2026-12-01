@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-01
+
 ### 2026-11-16 加固与一致性修复
 
 - **发布包开箱可用**：打包时为配置模板生成一套自签演示证书（并显著标注仅供试用），
@@ -510,5 +512,6 @@
   结构化日志（text/json，stderr/file）、systemd unit 示例、交叉编译发布脚本。
 - 平台：Linux（gnu）、Windows（MinGW-w64）构建产物；`TCP_NODELAY` 全链路启用。
 
-[Unreleased]: https://github.com/lijianqii/rfrpv2/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/lijianqii/rfrpv2/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/lijianqii/rfrpv2/releases/tag/v0.2.0
 [0.1.0]: https://github.com/lijianqii/rfrpv2/releases/tag/v0.1.0
