@@ -5,11 +5,15 @@
 
 use std::sync::Arc;
 
-use rfrp_common::constants::{MAX_POOLED_WORK_CONNS_PER_PROXY, WORK_ID_POOL_RESERVED};
+use rfrp_common::constants::{
+    MAX_COMPRESSION_LEVEL, MAX_POOLED_WORK_CONNS_PER_PROXY, WORK_ID_POOL_RESERVED,
+};
 use rfrp_common::error::Result;
 use rfrp_common::protocol::frame::Frame;
 use rfrp_common::protocol::msg::*;
 use rfrp_common::util::bridge::bridge;
+use rfrp_common::util::compression::maybe_compress_with_permit;
+use rfrp_common::util::stream::BoxedStream;
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::control::Session;
@@ -32,8 +36,13 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let msg = Message::from_frame(&start_frame)?;
-    let (proxy_name, work_id, token) = match msg {
-        Message::StartWorkConn(s) => (s.proxy_name, s.work_id, s.work_conn_token),
+    let (proxy_name, work_id, token, compression_level) = match msg {
+        Message::StartWorkConn(s) => (
+            s.proxy_name,
+            s.work_id,
+            s.work_conn_token,
+            s.compression_level,
+        ),
         _ => {
             return Err(rfrp_common::Error::Protocol(
                 "expected StartWorkConn on work connection".into(),
@@ -57,6 +66,52 @@ where
         return Ok(());
     }
 
+    // 压缩只在 TCP/UDP 代理上启用：vhost 的 HTTP/HTTPS 语义由上游处理，客户端
+    // 配置校验会拒绝，这里再做一次服务端校验（防恶意/旧客户端绕过）。
+    let compression_level = compression_level.unwrap_or(0);
+    if compression_level > MAX_COMPRESSION_LEVEL {
+        tracing::warn!(%proxy_name, compression_level, "invalid compression level, closing");
+        return Ok(());
+    }
+    if compression_level > 0 {
+        let kind = session
+            .proxies
+            .lock()
+            .get(&proxy_name)
+            .map(|entry| entry.kind);
+        if !matches!(kind, Some(ProxyType::Tcp | ProxyType::Udp)) {
+            tracing::warn!(
+                %proxy_name, compression_level,
+                "compression is only supported for tcp/udp proxies; closing"
+            );
+            return Ok(());
+        }
+    }
+    let compression_permit = if compression_level > 0 {
+        match state.compression_slots.clone().try_acquire_owned() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                tracing::warn!(
+                    %proxy_name,
+                    limit = rfrp_common::constants::MAX_COMPRESSED_WORK_CONNS,
+                    "compressed work connection limit reached; closing"
+                );
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
+    let stream: BoxedStream =
+        maybe_compress_with_permit(Box::new(stream), compression_level, compression_permit)?;
+    if compression_level > 0 {
+        state
+            .metrics
+            .compressed_work_conns_total
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        tracing::debug!(%proxy_name, work_id, compression_level, "work connection compression enabled");
+    }
+
     // UDP 代理：工作连接走分帧协议，不走 TCP 桥接（DESIGN §8.6）。
     if crate::udp::is_udp_proxy(&state, &proxy_name) {
         if work_id == WORK_ID_POOL_RESERVED {
@@ -73,7 +128,7 @@ where
                 );
                 return Ok(());
             }
-            return crate::udp::handle_udp_work_conn(proxy, work_id, Box::new(stream)).await;
+            return crate::udp::handle_udp_work_conn(proxy, work_id, stream).await;
         }
         return Ok(());
     }
@@ -108,7 +163,7 @@ where
             );
             return Ok(()); // 关闭该连接（stream 在此 drop）
         }
-        pool.push(Box::new(stream));
+        pool.push(stream);
         drop(pools);
         tracing::debug!(%proxy_name, "work connection pooled");
         return Ok(());
@@ -165,6 +220,7 @@ mod tests {
             proxy_name: proxy_name.into(),
             work_id,
             work_conn_token: token.map(String::from),
+            compression_level: None,
         })
         .to_frame()
         .unwrap()
@@ -187,6 +243,7 @@ mod tests {
             proxy_name: "ssh".into(),
             work_id: 999,
             work_conn_token: None,
+            compression_level: None,
         })
         .to_frame()
         .unwrap();
@@ -205,6 +262,7 @@ mod tests {
             proxy_name: "ghost".into(),
             work_id: WORK_ID_POOL_RESERVED,
             work_conn_token: None,
+            compression_level: None,
         })
         .to_frame()
         .unwrap();
@@ -231,6 +289,41 @@ mod tests {
         let _client = TcpStream::connect(addr).await.unwrap();
         let (server, _peer) = listener.accept().await.unwrap();
         assert!(handle_work_connection(frame, server, state).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn compressed_vhost_work_conn_is_rejected() {
+        // 服务端纵深防御：即使客户端绕过配置校验，HTTP/HTTPS vhost 的压缩工作
+        // 连接也必须关闭，不能把压缩字节当成 HTTP 明文透传。
+        let state = ServerState::new();
+        let session = crate::control::test_session_with_token("r1", "tok").0;
+        session.proxies.lock().insert(
+            "web".into(),
+            crate::control::test_entry_with(ProxyType::Http, None, &["dev.example.com"]),
+        );
+        state.sessions.lock().insert("r1".into(), session.clone());
+        assert!(state.reserve_proxy("web", &session).is_ok());
+
+        let frame = Message::StartWorkConn(StartWorkConn {
+            proxy_name: "web".into(),
+            work_id: WORK_ID_POOL_RESERVED,
+            work_conn_token: Some("tok".into()),
+            compression_level: Some(1),
+        })
+        .to_frame()
+        .unwrap();
+        let (mut client, server) = tokio::io::duplex(64);
+        assert!(handle_work_connection(frame, server, state).await.is_ok());
+        assert!(
+            session.pools.lock().is_empty(),
+            "compressed vhost must not be pooled"
+        );
+        let mut buf = [0u8; 1];
+        let n = tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf))
+            .await
+            .expect("rejected work connection should close promptly")
+            .expect("read should succeed");
+        assert_eq!(n, 0);
     }
 
     #[tokio::test]

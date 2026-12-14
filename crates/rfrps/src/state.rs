@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 
 use rfrp_common::config::ServerConfig;
 use rfrp_common::constants::{
-    LOGIN_FAILURE_LIMIT, LOGIN_FAILURE_WINDOW, MAX_ACTIVE_CONNECTIONS, MAX_SESSIONS,
-    MAX_SESSIONS_PER_IP, MAX_TOTAL_DOMAINS, MAX_TOTAL_POOLED_WORK_CONNS, MAX_TOTAL_PROXIES,
-    MAX_UNAUTHENTICATED_CONNECTIONS, MAX_UNAUTHENTICATED_CONNECTIONS_PER_IP,
+    LOGIN_FAILURE_LIMIT, LOGIN_FAILURE_WINDOW, MAX_ACTIVE_CONNECTIONS, MAX_COMPRESSED_WORK_CONNS,
+    MAX_SESSIONS, MAX_SESSIONS_PER_IP, MAX_TOTAL_DOMAINS, MAX_TOTAL_POOLED_WORK_CONNS,
+    MAX_TOTAL_PROXIES, MAX_UNAUTHENTICATED_CONNECTIONS, MAX_UNAUTHENTICATED_CONNECTIONS_PER_IP,
     WORK_CONN_REQUEST_INTERVAL_MS,
 };
 use rfrp_common::util::ratelimit::rate_limit_key;
@@ -148,6 +148,8 @@ pub struct ServerState {
     pub max_total_domains: AtomicUsize,
     /// 全局预热工作连接总数上限。
     pub max_total_pooled_work_conns: AtomicUsize,
+    /// 全局压缩工作连接配额；permit 随压缩流 drop 归还。
+    pub compression_slots: Arc<tokio::sync::Semaphore>,
     /// 控制监听实际绑定的 IP。代理 / vhost 监听复用该地址，避免每次注册都重新
     /// 解析 `bind_addr`（域名解析可能阻塞控制读循环）。
     pub bind_ip: IpAddr,
@@ -196,6 +198,7 @@ impl ServerState {
             max_total_proxies: AtomicUsize::new(MAX_TOTAL_PROXIES),
             max_total_domains: AtomicUsize::new(MAX_TOTAL_DOMAINS),
             max_total_pooled_work_conns: AtomicUsize::new(MAX_TOTAL_POOLED_WORK_CONNS),
+            compression_slots: Arc::new(tokio::sync::Semaphore::new(MAX_COMPRESSED_WORK_CONNS)),
             bind_ip,
             pooled_work_conns: AtomicUsize::new(0),
             udp_queue_bytes: Arc::new(AtomicUsize::new(0)),

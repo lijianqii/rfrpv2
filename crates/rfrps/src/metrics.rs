@@ -21,6 +21,8 @@ pub struct Metrics {
     pub heartbeat_resp_dropped_total: AtomicU64,
     /// 累计建立的 UDP 会话数（跨代理、跨会话清理保留）。
     pub udp_sessions_total: AtomicU64,
+    /// 累计启用压缩的工作连接数。
+    pub compressed_work_conns_total: AtomicU64,
     /// accept 循环当前是否正常（连续失败后置 false，恢复后置 true）。
     pub accepting: AtomicBool,
     /// 累计接受的 TCP/vhost 用户连接数（不含 UDP 会话）。
@@ -73,6 +75,7 @@ impl Default for Metrics {
             udp_dropped_total: AtomicU64::new(0),
             heartbeat_resp_dropped_total: AtomicU64::new(0),
             udp_sessions_total: AtomicU64::new(0),
+            compressed_work_conns_total: AtomicU64::new(0),
             accepting: AtomicBool::new(true),
             total_connections: Arc::new(AtomicU64::new(0)),
             active_connections: Arc::new(AtomicI64::new(0)),
@@ -162,6 +165,9 @@ impl Metrics {
              # HELP rfrp_udp_sessions_total Total established UDP sessions.\n\
              # TYPE rfrp_udp_sessions_total counter\n\
              rfrp_udp_sessions_total {}\n\
+             # HELP rfrp_compressed_work_conns_total Work connections using compression.\n\
+             # TYPE rfrp_compressed_work_conns_total counter\n\
+             rfrp_compressed_work_conns_total {}\n\
              # HELP rfrp_accepting Whether the accept loop is healthy (1/0).\n\
              # TYPE rfrp_accepting gauge\n\
              rfrp_accepting {}\n",
@@ -177,6 +183,7 @@ impl Metrics {
             self.udp_dropped_total.load(Ordering::Relaxed),
             self.heartbeat_resp_dropped_total.load(Ordering::Relaxed),
             self.udp_sessions_total.load(Ordering::Relaxed),
+            self.compressed_work_conns_total.load(Ordering::Relaxed),
             u8::from(self.is_accepting()),
         )
     }
@@ -317,6 +324,7 @@ mod tests {
         assert!(text.contains("rfrp_udp_bytes_received_total"));
         assert!(text.contains("rfrp_udp_bytes_forwarded_total"));
         assert!(text.contains("rfrp_udp_sessions_total"));
+        assert!(text.contains("rfrp_compressed_work_conns_total"));
     }
 
     #[test]

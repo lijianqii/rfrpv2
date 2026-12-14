@@ -327,6 +327,7 @@ async fn login_resp_routed_to_state() {
             work_conn_tls: None,
             work_conn_token: None,
             protocol_version: None,
+            compression_max: None,
         }),
     )
     .await;
@@ -404,6 +405,7 @@ async fn unknown_control_msg_ignored_keeps_loop_alive() {
             proxy_name: "p".into(),
             work_id: 7,
             work_conn_token: None,
+            compression_level: None,
         }),
     )
     .await;

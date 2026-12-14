@@ -64,6 +64,7 @@ fn web_proxy(kind: ProxyType, local_port: u16, pool_size: u32) -> ClientProxy {
         remote_port: None,
         custom_domains: Some(vec!["dev.example.com".into()]),
         pool_size,
+        compression: Default::default(),
     }
 }
 

@@ -187,6 +187,7 @@ rfrp_udp_dropped_total      UDP 应用层丢弃的包数（待配对达上限/�
 rfrp_udp_bytes_received_total   UDP 从客户端收到的字节（包含随后被丢弃的包）
 rfrp_udp_bytes_forwarded_total  UDP 实际成功入队、准备转发给工作连接的字节
 rfrp_heartbeat_resp_dropped_total  控制通道满导致心跳响应被丢弃的次数
+rfrp_compressed_work_conns_total   启用压缩的工作连接累计数
 rfrp_proxy_bytes_up_total{proxy="…"}     每代理上行字节
 rfrp_proxy_bytes_down_total{proxy="…"}   每代理下行字节
 rfrp_proxy_connections_total{proxy="…"}  每代理累计连接数
@@ -240,8 +241,9 @@ status_addr = "127.0.0.1:7400"   # 仅只读、无鉴权，务必绑回环
 | `GET /healthz` | 隧道健康检查：控制连接已登录返回 `200 ok`，否则 `503` |
 
 客户端指标：`rfrp_client_uptime_seconds`、`rfrp_client_rtt_ms`、`rfrp_client_connected`、`rfrp_client_work_conn_tls`、
-`rfrp_client_reconnects_total`、`rfrp_client_work_conns_total`、`rfrp_client_work_conn_failures_total`、
-`rfrp_client_proxy_register_failures_total`、`rfrp_client_proxy_register_retry_success_total`。
+`rfrp_client_compression_max`、`rfrp_client_reconnects_total`、`rfrp_client_work_conns_total`、
+`rfrp_client_work_conn_failures_total`、`rfrp_client_proxy_register_failures_total`、
+`rfrp_client_proxy_register_retry_success_total`。
 `/api/status` 的代理条目还包含 `state`（pending/registered/retrying/failed）与 `last_error`，
 用于区分“配置里有但实际没注册成功”的代理。
 
@@ -377,6 +379,28 @@ Windows 说明：混沌测试在 Windows 上使用 `GenerateConsoleCtrlEvent(CTR
 （服务/CI）会自动跳过该用例，强制终止用例不依赖控制台、始终运行。
 
 ## 注意事项
+
+### 压缩（可选，per-proxy）
+
+TCP/UDP 代理可以按代理启用工作连接压缩：
+
+```toml
+[[proxy]]
+name = "ssh"
+type = "tcp"
+local_port = 22
+remote_port = 6000
+compression = "medium"   # off（默认）| low | medium | high
+```
+
+- 仅 **TCP/UDP** 支持；HTTP/HTTPS vhost 配置非 `off` 会启动失败。
+- 纯 Rust 实现（`flate2` + `miniz_oxide`），不引入 C 压缩库。
+- 实际等级取 `min(代理配置, 服务端支持上限)`；服务端通过 `LoginResp` 下发上限，
+  旧服务端不支持时会自动回退为不压缩。
+- `low` 适合交互式流量，`medium` 适合普通混合流量，`high` 适合可压缩的大流量。
+- 压缩后再 TLS 仍可能泄露密文长度，存在 BREACH/CRIME 类侧信道；默认关闭，
+  不建议对含敏感 Cookie/Token 的 HTTP 业务开启。
+- 单块原始数据上限 64 KiB，解压输出严格校验；服务端全局最多 1024 条压缩工作连接。
 
 - **Windows 杀毒软件误报**：rfrp 是内网穿透/反代工具，与 frp、nps、ngrok 等同类，Windows 安全软件可能将其归类为 `HackTool`/`RiskWare` 风险工具。二进制已嵌入版本信息/清单/图标以降低启发式误报，但无法消除功能特征归类；加入信任区或代码签名可解决，详见 [docs/WINDOWS_ANTIVIRUS.md](docs/WINDOWS_ANTIVIRUS.md)。Windows 发布前运行时验证项目见 [docs/WINDOWS_VERIFICATION.md](docs/WINDOWS_VERIFICATION.md)。
 - **`pool_size` 与有状态服务**：预热会建立一条空闲本地连接，sshd/RDP 等服务可能将其超时踢除。服务端出池前会探活并跳过死连接（自动回退按需建立），因此 `pool_size = 1` 可安全使用；若日志频繁出现 `discarded dead pooled work connection`，说明本地服务踢除较快，预热收益有限但不影响功能。

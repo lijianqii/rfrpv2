@@ -6,6 +6,17 @@
 
 ## [Unreleased]
 
+### Added
+
+- **按代理的工作连接压缩**：`[[proxy]].compression = "off|low|medium|high"`（默认 off），
+  仅 TCP/UDP 支持。服务端通过 `LoginResp.compression_max` 协商上限，客户端按
+  `min(代理配置, 上限)` 选择实际等级；旧客户端/旧服务端自动降级为不压缩。
+  使用纯 Rust `flate2`（`miniz_oxide` 后端），分块压缩（64 KiB 块、9 字节头、
+  原始块回退），解压输出严格校验；服务端全局最多 1024 条压缩工作连接。
+- **压缩可观测性**：`rfrp_compressed_work_conns_total`、`rfrp_client_compression_max`；
+  客户端 `/api/status` 展示每个代理的配置等级与实际生效等级。
+
+
 ## [0.2.0] - 2026-12-01
 
 ### 2026-11-16 加固与一致性修复

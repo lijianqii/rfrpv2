@@ -670,6 +670,7 @@ mod tests {
                 proxy_name: "web".into(),
                 work_id: 1,
                 work_conn_token: None,
+                compression_level: None,
             },
         )
         .to_frame()

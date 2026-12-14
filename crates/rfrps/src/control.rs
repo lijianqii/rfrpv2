@@ -63,6 +63,7 @@ where
                 work_conn_tls: None,
                 work_conn_token: None,
                 protocol_version: None,
+                compression_max: None,
             })
             .to_frame()?,
         ),
@@ -267,6 +268,7 @@ where
             work_conn_tls: Some(config.server.work_conn_tls),
             work_conn_token: Some(work_conn_token),
             protocol_version: Some(negotiated_version),
+            compression_max: Some(rfrp_common::constants::MAX_COMPRESSION_LEVEL),
         }),
     )
     .await

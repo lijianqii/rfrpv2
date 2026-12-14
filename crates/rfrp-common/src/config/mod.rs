@@ -77,8 +77,57 @@ use crate::constants::{
     HEARTBEAT_INTERVAL, HEARTBEAT_MAX_SECS, HEARTBEAT_MIN_SECS, HEARTBEAT_TIMEOUT, MAX_DOMAIN_LEN,
 };
 use crate::error::{config, describe_io_error, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
+
+/// 压缩等级（`off` + 三个实际等级）。
+///
+/// 配置里使用小写字符串，协议/内存中使用 `wire()` 的 0..=3。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum CompressionLevel {
+    /// 不压缩（默认）。
+    #[default]
+    Off,
+    /// 低等级：低 CPU/低延迟，适合交互式流量。
+    Low,
+    /// 中等级：平衡压缩率与 CPU。
+    Medium,
+    /// 高等级：更高压缩率，CPU 开销更大。
+    High,
+}
+
+impl CompressionLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    /// 协议中的数值表示（0=off，1=low，2=medium，3=high）。
+    pub fn wire(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Low => 1,
+            Self::Medium => 2,
+            Self::High => 3,
+        }
+    }
+
+    /// 从协议数值解析；未知等级返回 `None`。
+    pub fn from_wire(level: u8) -> Option<Self> {
+        match level {
+            0 => Some(Self::Off),
+            1 => Some(Self::Low),
+            2 => Some(Self::Medium),
+            3 => Some(Self::High),
+            _ => None,
+        }
+    }
+}
 
 /// 域名格式校验（小写化后使用）：ASCII 字母/数字/连字符，标签 1-63 字节。
 ///

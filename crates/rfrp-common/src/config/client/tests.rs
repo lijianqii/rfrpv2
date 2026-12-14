@@ -1,6 +1,63 @@
 //! 客户端配置加载与校验单元测试。
 
 use super::*;
+use crate::config::CompressionLevel;
+
+#[test]
+fn tcp_proxy_compression_levels_parse() {
+    for (value, expected) in [
+        ("off", CompressionLevel::Off),
+        ("low", CompressionLevel::Low),
+        ("medium", CompressionLevel::Medium),
+        ("high", CompressionLevel::High),
+    ] {
+        let p = proxy(&format!(
+            r#"
+            name = "ssh"
+            type = "tcp"
+            local_port = 22
+            remote_port = 6000
+            compression = "{value}"
+        "#
+        ));
+        assert_eq!(p.compression, expected);
+        p.validate().unwrap();
+    }
+}
+
+#[test]
+fn vhost_proxy_rejects_compression() {
+    let p = proxy(
+        r#"
+        name = "web"
+        type = "http"
+        local_port = 8080
+        custom_domains = ["dev.example.com"]
+        compression = "low"
+    "#,
+    );
+    let err = p.validate().unwrap_err().to_string();
+    assert!(err.contains("does not support compression"), "{err}");
+}
+
+#[test]
+fn invalid_compression_value_is_rejected() {
+    let err = toml::from_str::<ClientProxy>(
+        r#"
+        name = "ssh"
+        type = "tcp"
+        local_port = 22
+        remote_port = 6000
+        compression = "ultra"
+    "#,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("compression") || err.contains("unknown variant"),
+        "{err}"
+    );
+}
 
 fn proxy(toml: &str) -> ClientProxy {
     toml::from_str(toml).unwrap()
@@ -86,6 +143,7 @@ fn tcp_proxy_rejects_remote_port_zero() {
         remote_port: Some(0),
         custom_domains: None,
         pool_size: 1,
+        compression: Default::default(),
     };
     assert!(p.validate().is_err(), "remote_port=0 must be rejected");
 }
@@ -174,6 +232,7 @@ fn local_ip_accepts_hostname_and_rejects_empty() {
             remote_port: Some(6001),
             custom_domains: None,
             pool_size: 1,
+            compression: Default::default(),
         };
         assert!(p.validate().is_err(), "local_ip '{bad}' must be rejected");
     }
@@ -242,6 +301,7 @@ fn custom_domains_over_limit_fails() {
         remote_port: None,
         custom_domains: Some(doms),
         pool_size: 1,
+        compression: Default::default(),
     };
     assert!(p.validate().is_err());
 }
@@ -257,6 +317,7 @@ fn custom_domains_at_limit_ok() {
         remote_port: None,
         custom_domains: Some(doms),
         pool_size: 1,
+        compression: Default::default(),
     };
     p.validate().unwrap();
 }
@@ -354,6 +415,7 @@ fn invalid_domain_rejected() {
         remote_port: None,
         custom_domains: Some(vec!["-bad.example.com".into()]),
         pool_size: 1,
+        compression: Default::default(),
     };
     assert!(p.validate().is_err());
 }
@@ -388,6 +450,7 @@ fn duplicate_names_fails() {
                 remote_port: Some(6000),
                 custom_domains: None,
                 pool_size: 1,
+                compression: Default::default(),
             },
             ClientProxy {
                 name: "a".into(),
@@ -397,6 +460,7 @@ fn duplicate_names_fails() {
                 remote_port: Some(6001),
                 custom_domains: None,
                 pool_size: 1,
+                compression: Default::default(),
             },
         ],
         log: Default::default(),
@@ -425,6 +489,7 @@ fn tcp_and_udp_may_share_remote_port() {
                 remote_port: Some(33890),
                 custom_domains: None,
                 pool_size: 2,
+                compression: Default::default(),
             },
             ClientProxy {
                 name: "rdp-udp".into(),
@@ -434,6 +499,7 @@ fn tcp_and_udp_may_share_remote_port() {
                 remote_port: Some(33890),
                 custom_domains: None,
                 pool_size: 0,
+                compression: Default::default(),
             },
         ],
         log: Default::default(),
@@ -452,6 +518,7 @@ fn duplicate_remote_port_within_same_protocol_fails() {
         remote_port: Some(remote),
         custom_domains: None,
         pool_size: 0,
+        compression: Default::default(),
     };
     let cfg = |proxies| ClientConfig {
         client: ClientSection {
@@ -654,6 +721,7 @@ fn client_proxy_name_rejects_server_invalid_names() {
         remote_port: Some(6000),
         custom_domains: None,
         pool_size: 0,
+        compression: Default::default(),
     };
     assert!(mk("bad/name").validate().is_err());
     assert!(mk("bad name").validate().is_err());

@@ -8,11 +8,38 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use common::*;
-use rfrp_common::config::ClientProxy;
+use rfrp_common::config::{ClientProxy, CompressionLevel};
 use rfrp_common::protocol::msg::ProxyType;
 use rfrps::server::Server;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+
+#[tokio::test]
+async fn tcp_proxy_compression_levels_roundtrip() {
+    for level in [
+        CompressionLevel::Low,
+        CompressionLevel::Medium,
+        CompressionLevel::High,
+    ] {
+        let echo_port = spawn_echo().await;
+        let (srv, addr) = start_server(server_config(0)).await;
+        let remote = free_port();
+        let mut proxy = tcp_proxy("compressed", echo_port, remote);
+        proxy.compression = level;
+        let cli = start_client(client_config(addr, vec![proxy], None)).await;
+        assert!(
+            wait_for_proxy(addr, remote, Duration::from_secs(5)).await,
+            "compressed proxy should become ready ({level:?})"
+        );
+
+        expect_echo(remote, addr, b"hello compression").await;
+        let big = b"compressible payload ".repeat(8192);
+        expect_echo(remote, addr, &big).await;
+
+        srv.abort();
+        cli.abort();
+    }
+}
 
 #[tokio::test]
 async fn tcp_proxy_roundtrip() {
@@ -132,6 +159,7 @@ async fn tcp_proxy_prewarms_all_pool_slots() {
         remote_port: Some(remote),
         custom_domains: None,
         pool_size: 3,
+        compression: Default::default(),
     };
     let cli = start_client(client_config(addr, vec![proxy], None)).await;
 
@@ -162,6 +190,7 @@ async fn tcp_proxy_pool_size_two() {
         remote_port: Some(remote),
         custom_domains: None,
         pool_size: 2,
+        compression: Default::default(),
     };
     let cli = start_client(client_config(addr, vec![proxy], None)).await;
     assert!(
@@ -258,6 +287,7 @@ async fn first_user_connection_receives_pushed_data_from_local() {
         remote_port: Some(remote),
         custom_domains: None,
         pool_size: 1,
+        compression: Default::default(),
     };
     let cli = start_client(client_config(addr, vec![proxy], None)).await;
 
@@ -470,6 +500,7 @@ async fn unauthenticated_work_conn_cannot_poison_pool() {
         proxy_name: "p1".into(),
         work_id: 0,
         work_conn_token: None,
+        compression_level: None,
     })
     .to_frame()
     .unwrap();

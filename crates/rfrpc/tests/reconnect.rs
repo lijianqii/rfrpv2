@@ -188,6 +188,7 @@ async fn client_reconnects_after_silent_control_death() {
                             work_conn_tls: Some(false),
                             work_conn_token: None,
                             protocol_version: None,
+                            compression_max: None,
                         });
                         let _ = w.send(resp.to_frame().unwrap()).await;
                     }
@@ -265,6 +266,7 @@ async fn client_retries_retryable_registration_failure() {
                                 work_conn_tls: Some(false),
                                 work_conn_token: None,
                                 protocol_version: None,
+                                compression_max: None,
                             });
                             let _ = w.send(resp.to_frame().unwrap()).await;
                         }

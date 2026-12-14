@@ -209,6 +209,7 @@ pub fn tcp_proxy(name: &str, local_port: u16, remote_port: u16) -> ClientProxy {
         remote_port: Some(remote_port),
         custom_domains: None,
         pool_size: 1,
+        compression: Default::default(),
     }
 }
 

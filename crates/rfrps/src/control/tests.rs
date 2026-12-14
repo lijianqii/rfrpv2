@@ -681,6 +681,7 @@ async fn unknown_control_msg_ignored_keeps_loop_alive() {
             proxy_name: "p".into(),
             work_id: 5,
             work_conn_token: None,
+            compression_level: None,
         }),
     )
     .await;

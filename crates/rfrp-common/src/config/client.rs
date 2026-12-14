@@ -1,6 +1,6 @@
 //! 客户端配置结构（DESIGN §9.2）。
 
-use crate::config::{is_valid_domain, LogSection};
+use crate::config::{is_valid_domain, CompressionLevel, LogSection};
 use crate::constants::{
     MAX_CUSTOM_DOMAINS, MAX_PROXY_NAME_LEN, POOL_SIZE_DEFAULT, POOL_SIZE_MAX,
     POOL_SIZE_WARN_THRESHOLD,
@@ -147,6 +147,11 @@ pub struct ClientProxy {
     pub custom_domains: Option<Vec<String>>,
     #[serde(default = "default_pool_size")]
     pub pool_size: u32,
+    /// 该代理的工作连接压缩等级；默认 off。
+    ///
+    /// 仅 TCP/UDP 支持；HTTP/HTTPS vhost 不允许压缩（配置校验直接拒绝）。
+    #[serde(default)]
+    pub compression: CompressionLevel,
 }
 
 impl ClientProxy {
@@ -227,6 +232,17 @@ impl ClientProxy {
             return Err(config(format!(
                 "proxy {} pool_size {} exceeds max {POOL_SIZE_MAX}",
                 self.name, self.pool_size
+            )));
+        }
+        // 用户明确选择不对 vhost 压缩：HTTP/HTTPS 的 TLS/内容语义由上游处理，
+        // 压缩收益与安全风险都不应在这里隐式承担。
+        if matches!(self.r#type, ProxyType::Http | ProxyType::Https)
+            && self.compression != CompressionLevel::Off
+        {
+            return Err(config(format!(
+                "proxy {} (type {:?}) does not support compression; compression is only \
+                 available for tcp/udp proxies",
+                self.name, self.r#type
             )));
         }
         if self.pool_size > POOL_SIZE_WARN_THRESHOLD {

@@ -296,13 +296,13 @@ ls target/x86_64-pc-windows-gnu/release/rfrp.exe
 | MsgType | 名称 | 方向 | Payload | 说明 |
 |---------|------|------|---------|------|
 | 0x01 | `Login` | C→S | `{run_id, token, version}` | 登录鉴权，不携带 proxy |
-| 0x02 | `LoginResp` | S→C | `{ok, error?, session_id?, work_conn_tls?}` | 登录结果。`ok=true` 时必带 `session_id` 与 `work_conn_tls`；`ok=false` 时三者均省略（见 6.2.3） |
+| 0x02 | `LoginResp` | S→C | `{ok, error?, session_id?, work_conn_tls?, compression_max?}` | 登录结果。`ok=true` 时必带 `session_id` 与 `work_conn_tls`；`ok=false` 时三者均省略（见 6.2.3）。`compression_max` 为服务端支持的最高压缩等级（0/省略=不支持） |
 | 0x03 | `NewProxy` | C→S | `{proxy_name, type, remote_port, custom_domains}` | 注册单个代理（`remote_port` 与 `custom_domains` 按类型取用，见下方说明） |
 | 0x04 | `NewProxyResp` | S→C | `{proxy_name, ok, error?}` | 注册结果，`proxy_name` 与对应 NewProxy 一致（见 6.1 关联约定） |
 | 0x05 | `Heartbeat` | 双向 | `{ts}` | 心跳保活，rfrps 与 rfrpc 均可主动发送 |
 | 0x06 | `HeartbeatResp` | 双向 | `{ts}` | 心跳回应，收到 Heartbeat 的一方必须回复，`ts` 原样回传 |
 | 0x07 | `ReqWorkConn` | S→C | `{proxy_name, work_id}` | rfrps 请求 rfrpc 建立工作连接。`work_id=0` 为补充池场景（无具体用户连接）；非零为按需建立（关联用户连接），见 8.2 |
-| 0x08 | `StartWorkConn` | C→S | `{proxy_name, work_id}` | 工作连接首帧，其后转透传。`work_id=0` 为池化预备标识（见 8.2），非零为按需建立 |
+| 0x08 | `StartWorkConn` | C→S | `{proxy_name, work_id, work_conn_token?, compression_level?}` | 工作连接首帧，其后转透传。`work_id=0` 为池化预备标识（见 8.2），非零为按需建立。`compression_level` 为 0/省略=原始流，1=low、2=medium、3=high |
 | 0x09 | `Close` | 双向 | `{reason?}` | 主动关闭通知 |
 
 > Login 不再携带 `proxies[]`，所有代理统一通过 `NewProxy` 逐个注册，便于运行时动态增删（首版仅启动期注册，但流程统一）。
@@ -318,10 +318,12 @@ ls target/x86_64-pc-windows-gnu/release/rfrp.exe
 | `run_id` | string (UUID v4) | rfrpc 首次启动生成，持久化到本地文件 | 重连身份标识，rfrps 据此恢复原 Proxy。文件路径默认 `~/.rfrp/run_id`，可由配置 `run_id_file` 覆盖；systemd 服务建议 `/var/lib/rfrp/run_id`。Linux 下文件权限 0600，Windows 侧仅警告（见风险表） |
 | `session_id` | string (UUID v4) | rfrps 登录时生成 | 仅用于日志关联，后续消息不携带 |
 | `work_id` | u64 单调递增（0 为保留值） | rfrps 生成，随 ReqWorkConn 下发给 rfrpc | 工作连接内部索引与日志关联，rfrpc 在 StartWorkConn 中透传回传。**`work_id=0` 为池化预备标识**（见 8.2）：rfrpc 预建池化工作连接时填 0，rfrps 据此放入空闲池而非绑定用户连接；非零值由 rfrps 在 ReqWorkConn 中下发，用于按需建立时关联用户连接 |
+| `compression_max` | u8（0..=3） | rfrps 登录时下发 | 服务端支持的最高压缩等级；0/省略=不支持。旧服务端不填，客户端自动回退为不压缩 |
+| `compression_level` | u8（0..=3） | rfrpc 随 StartWorkConn 上送 | 本工作连接实际压缩等级；0/省略=原始流。仅 TCP/UDP；服务端校验不超过 `compression_max` |
 | `ts` | u64 (Unix 毫秒) | 发送方 | 心跳时间戳，用于超时判断 |
 | `version` | u8 | 双方 | 协议版本，当前 = 2（v2 起工作连接需鉴权，见 §8.2） |
 | `work_conn_token` | string (UUID v4) | rfrps 登录成功时生成，经 `LoginResp` 下发 | **工作连接鉴权令牌**（v2）：rfrpc 在 `StartWorkConn` 中回传，rfrps 校验其与代理所属会话一致，防止未认证连接注入预热池或劫持 pending。仅下发给已登录客户端，不写日志、不经 Dashboard 暴露 |
-| `type` | string 枚举 | rfrpc | 代理类型，小写：`"tcp"` / `"udp"` / `"http"` / `"https"` |
+| `compression` | string | rfrpc 配置 | 可选：`off`/`low`/`medium`/`high`，默认 off；仅 TCP/UDP 支持 |
 | `proxy_name` | string | rfrpc 注册时指定 | Proxy 全局唯一标识，后续消息引用 |
 | `remote_port` | u16 (JSON number) | rfrpc NewProxy 携带 | TCP/UDP 必填，HTTP/HTTPS 忽略（可省略） |
 | `custom_domains` | array of string | rfrpc NewProxy 携带 | HTTP/HTTPS 必填（至少 1 个），TCP/UDP 忽略（可省略） |
@@ -572,6 +574,7 @@ rfrp/
 > - 代理注册重试（秒）：`PROXY_REGISTER_RETRY_INITIAL = 2`、`PROXY_REGISTER_RETRY_MAX = 8`（轮）、`PROXY_REGISTER_RETRY_MAX_DELAY = 30`
 > - 配置类注册重试（秒）：`PROXY_REGISTER_RETRY_PERSISTENT_DELAY_SECS = 30`、`PROXY_REGISTER_RETRY_PERSISTENT_MAX = 20`（轮，约 10 分钟）
 > - 工作连接请求重发间隔：`WORK_CONN_REQUEST_INTERVAL_MS = 3000`（在 `WORK_CONN_TIMEOUT_RFRPS` 窗口内周期重发 `ReqWorkConn`）
+> - 压缩：`MAX_COMPRESSION_LEVEL = 3`（low/medium/high）、`COMPRESSION_BLOCK_SIZE = 64 KiB`、`COMPRESSION_HEADER_LEN = 9`、`MAX_COMPRESSED_WORK_CONNS = 1024`
 > - 上限：`MAX_PENDING_UDP_SESSIONS = 256`、`MAX_PROXIES_PER_SESSION = 128`、`MAX_CUSTOM_DOMAINS = 16`、`POOL_SIZE_DEFAULT = 1`、`POOL_SIZE_WARN_THRESHOLD = 16`、`MAX_UDP_PACKET_SIZE: usize = 65507`
 > - 字符串长度上限（字节）：`MAX_RUN_ID_LEN = 64`、`MAX_TOKEN_LEN = 256`、`MAX_PROXY_NAME_LEN = 64`、`MAX_DOMAIN_LEN = 253`
 
@@ -667,6 +670,25 @@ rfrpc 启动
 > NewProxy 注册为**串行**：逐个发送 NewProxy 并等待对应 NewProxyResp（按 `proxy_name` 关联），确认成功后再发下一个。单条失败不中断后续（按 6.6 error 分类处理）。串行便于错误定位与端口冲突逐条处理；并行优化留待后续版本。
 
 ### 8.2 外部用户访问（TCP 代理为例）
+
+#### 工作连接压缩（可选，per-proxy）
+
+- 仅 **TCP/UDP** 代理支持；HTTP/HTTPS vhost 不压缩（客户端配置校验直接拒绝，
+  服务端也会拒绝携带压缩等级的 vhost 工作连接）。
+- 配置值：`off` / `low` / `medium` / `high`；默认 off。服务端在 `LoginResp.compression_max`
+  下发能力上限（当前实现为 3=high），客户端按 `min(代理配置, compression_max)` 取实际等级。
+- `StartWorkConn.compression_level` 携带实际等级；服务端校验代理类型与等级后，在首帧之后
+  把工作连接包装为分块压缩流。预热池连接同样携带并保留该包装。
+- 分块格式：`flags(1) | raw_len(4) | data_len(4) | data`；`flags` bit0=1 表示
+  raw deflate（纯 Rust `miniz_oxide` 后端），压缩后不更小则回退原始块。
+- `raw_len`/`data_len` 上限 64 KiB；解压输出严格按 `raw_len` 校验；全局最多
+  `MAX_COMPRESSED_WORK_CONNS`(1024) 条压缩工作连接，permit 随流 drop 归还。
+- UDP 工作连接的压缩层包住原有的 `Length(4)+Data` 分帧；每批 UDP 写后显式
+  `flush`，避免压缩块缓冲增加交互延迟。
+- 旧客户端/旧服务端通过可选字段自然降级：无 `compression_max` 时客户端不压缩；
+  无 `compression_level` 时服务端按原始流处理。
+- **安全风险**：压缩后再 TLS 仍会泄露密文长度，存在 BREACH/CRIME 类侧信道；
+  默认关闭，建议只对可信内容/非敏感 HTTP 业务按代理开启。
 
 > M2 起 rfrps 收到用户连接时**优先取工作连接池**，池空才走以下按需 ReqWorkConn 流程。
 >
@@ -941,6 +963,7 @@ local_ip = "127.0.0.1"            # 本地回连地址，默认 127.0.0.1
 local_port = 22
 remote_port = 6000
 pool_size = 1                     # 工作连接池大小，默认 1；0 表示禁用预热、纯按需建立
+compression = "off"               # 可选：off/low/medium/high；仅 TCP/UDP 支持
 
 [[proxy]]
 name = "web"
@@ -948,6 +971,7 @@ type = "http"
 local_ip = "127.0.0.1"
 local_port = 8080
 custom_domains = ["dev.example.com"]
+# compression = "low"             # HTTP/HTTPS vhost 不支持压缩（配置会报错）
 
 [log]                            # 整段可选，默认 level=info、output=stderr、format=text
 level = "info"
@@ -973,6 +997,7 @@ CLI 参数 > 配置文件 > 默认值。
   TCP 与 UDP 是相互独立的端口空间，允许一个 TCP 代理与一个 UDP 代理共用同一端口号
   （RDP 场景必需：mstsc 启用 UDP 传输时把 UDP 发往与 TCP 相同的端口）。服务端另有全局唯一校验，见 6.6。
 - **类型与字段匹配**：`type = http/https` 必须有 `custom_domains`；`type = tcp/udp` 必须有 `remote_port`。
+- **压缩**：`compression` ∈ `off/low/medium/high`，默认 off；仅 `tcp/udp` 允许，HTTP/HTTPS 配置非 off 时启动报错。实际等级取 `min(代理配置, 服务端 compression_max)`。
 - **local_ip 格式**：`local_ip` 省略时默认 `127.0.0.1`；提供时可为域名、IPv4 或 IPv6 字面量，
   实际解析发生在建连时（`TcpStream::connect((host, port))`）。同理 `server_addr` / `bind_addr`
   也允许域名，客户端每次重连都会重新解析 `server_addr`。
@@ -1302,6 +1327,7 @@ C:\rfrp\
 | Windows (mingw64) 交叉编译兼容 | 链接失败/运行时缺 DLL | Debian 统一安装 mingw-w64；`.cargo/config.toml` 静态链接 winpthread；依赖尽量纯 Rust 避免 C 库 |
 | 平台行为差异（信号/UDP/路径） | 跨平台 bug | 平台分支集中在 `util::platform`；Windows 产物在测试机手动验证 |
 | Windows 运行时未自动化测试 | 回归风险 | 开发机只编译不跑 Windows；用 Windows 虚拟机/物理机做发布前冒烟 |
+| 压缩引入侧信道/CPU/内存风险 | 敏感数据长度泄露、CPU/RSS 上升 | 默认 off、按代理 opt-in、仅 TCP/UDP；块大小/解压上限/全局压缩连接配额；文档说明 BREACH/CRIME 风险 |
 | M1 阶段无鉴权无 TLS | 误部署到公网 | M1 仅供内网测试，文档与启动日志明确警告；M3 完成后才可公网部署 |
 | Dashboard 明文 Basic Auth | 误暴露公网导致密码泄露 | Dashboard 不走 HTTPS，仅限内网/本地访问；启动日志提示绑定地址，若绑 0.0.0.0 则警告 |
 | 心跳超时误判（网络抖动） | 短暂网络抖动导致 10s 超时，触发误断连与重连，影响在途连接 | 心跳间隔 30s + 超时 10s 已留余量；重连复用 run_id 恢复 Proxy，在途用户连接受 8.5 超时保护；弱网场景可考虑调大超时（首版固定不可配，后续版本可配） |

@@ -298,6 +298,7 @@ async fn pooled_work_connection_registered() {
         proxy_name: "ssh".into(),
         work_id: WORK_ID_POOL_RESERVED,
         work_conn_token: Some(session.work_conn_token.clone()),
+        compression_level: None,
     })
     .to_frame()
     .unwrap();
@@ -773,6 +774,7 @@ async fn pooled_work_conn_without_token_rejected() {
             proxy_name: "ssh".into(),
             work_id: WORK_ID_POOL_RESERVED,
             work_conn_token: token,
+            compression_level: None,
         })
         .to_frame()
         .unwrap();
@@ -832,6 +834,7 @@ async fn pending_work_conn_proxy_name_mismatch_rejected() {
         proxy_name: "p2".into(),
         work_id: 7,
         work_conn_token: Some(session.work_conn_token.clone()),
+        compression_level: None,
     })
     .to_frame()
     .unwrap();

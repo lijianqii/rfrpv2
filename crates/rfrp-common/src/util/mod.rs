@@ -2,6 +2,7 @@
 pub mod accept;
 pub mod addr;
 pub mod bridge;
+pub mod compression;
 pub mod control;
 pub mod counting;
 pub mod http;

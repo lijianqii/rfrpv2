@@ -59,6 +59,26 @@ pub const CONTROL_FRAME_MAX_PAYLOAD: u32 = 64 * 1024;
 /// work_id = 0 的保留值，表示「池化预备 / 补充池」语义（DESIGN §8.2）。
 pub const WORK_ID_POOL_RESERVED: u64 = 0;
 
+// ---- 压缩 ----
+
+/// 支持的压缩等级数量（1=low、2=medium、3=high；0=off）。
+pub const MAX_COMPRESSION_LEVEL: u8 = 3;
+
+/// 压缩块的原始数据上限（字节）。
+///
+/// 压缩流按块传输：每块带 9 字节头（flags/raw_len/data_len），解压输出不会超过
+/// 该值。块越大压缩率越好，但单连接内存与压缩延迟也越高。
+pub const COMPRESSION_BLOCK_SIZE: usize = 64 * 1024;
+
+/// 压缩块头长度：flags(1) + raw_len(4) + data_len(4)。
+pub const COMPRESSION_HEADER_LEN: usize = 9;
+
+/// 全局同时启用的压缩工作连接上限。
+///
+/// 每个压缩连接约占用两个 64 KiB 块缓冲 + deflate 上下文；限制总量，避免
+/// 认证客户端在大量连接上启用 high 时把服务端 RSS 推高。
+pub const MAX_COMPRESSED_WORK_CONNS: usize = 1024;
+
 // ---- 超时（秒）----
 
 /// 连接服务端（控制连接）的 TCP 建连超时：避免防火墙静默丢包时

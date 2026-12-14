@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use common::*;
 use rfrp_common::config::{
-    ClientConfig, ClientLogSection, ClientProxy, ClientSection, LogSection, ProxySection,
-    ServerConfig, ServerSection,
+    ClientConfig, ClientLogSection, ClientProxy, ClientSection, CompressionLevel, LogSection,
+    ProxySection, ServerConfig, ServerSection,
 };
 use rfrp_common::protocol::msg::ProxyType;
 use tokio::net::TcpStream;
@@ -81,7 +81,29 @@ fn tcp_proxy(name: &str, local_port: u16, remote_port: u16) -> ClientProxy {
         remote_port: Some(remote_port),
         custom_domains: None,
         pool_size: 1,
+        compression: Default::default(),
     }
+}
+
+#[tokio::test]
+async fn tls_control_and_work_compression_roundtrip() {
+    // 压缩在 TLS 工作连接内部运行：客户端包装 TLS 流，服务端解压后桥接。
+    init_logging();
+    let echo_port = spawn_echo().await;
+    let (srv, addr) = start_server(server_config(true, true, "secret")).await;
+    let remote = free_port();
+    let mut proxy = tcp_proxy("tls-compressed", echo_port, remote);
+    proxy.compression = CompressionLevel::Medium;
+    let cli = start_client(client_config(addr, true, true, "secret", vec![proxy])).await;
+    assert!(
+        wait_for_proxy(addr, remote, Duration::from_secs(5)).await,
+        "compressed TLS proxy should become ready"
+    );
+    expect_echo(remote, addr, b"compressed over tls").await;
+    let big = b"tls compression data ".repeat(8192);
+    expect_echo(remote, addr, &big).await;
+    srv.abort();
+    cli.abort();
 }
 
 #[tokio::test]

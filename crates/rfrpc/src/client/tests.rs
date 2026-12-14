@@ -1,9 +1,32 @@
 //! 客户端主循环与 run_id 管理单元测试。
 
 use super::*;
-use rfrp_common::config::{ClientConfig, ClientProxy, ClientSection};
+use rfrp_common::config::{ClientConfig, ClientProxy, ClientSection, CompressionLevel};
 use rfrp_common::constants::MAX_RUN_ID_LEN;
 use rfrp_common::protocol::msg::{NewProxy, ProxyType};
+
+#[test]
+fn effective_compression_is_capped_by_server_max() {
+    let p = ClientProxy {
+        name: "ssh".into(),
+        r#type: ProxyType::Tcp,
+        local_ip: "127.0.0.1".into(),
+        local_port: 22,
+        remote_port: Some(6000),
+        custom_domains: None,
+        pool_size: 0,
+        compression: CompressionLevel::High,
+    };
+    let mut proxies = std::collections::HashMap::new();
+    proxies.insert(p.name.clone(), p);
+    let state = test_state("127.0.0.1:1".parse().unwrap(), "run", proxies, false);
+    assert_eq!(state.compression_level_for("ssh"), 3);
+    state.compression_max.store(2, Ordering::Relaxed);
+    assert_eq!(state.compression_level_for("ssh"), 2);
+    state.compression_max.store(0, Ordering::Relaxed);
+    assert_eq!(state.compression_level_for("ssh"), 0);
+    assert_eq!(state.compression_level_for("missing"), 0);
+}
 
 #[tokio::test]
 async fn late_registration_response_is_adopted_without_resending() {
@@ -17,6 +40,7 @@ async fn late_registration_response_is_adopted_without_resending() {
         remote_port: Some(6000),
         custom_domains: None,
         pool_size: 0,
+        compression: Default::default(),
     };
     let mut proxies = std::collections::HashMap::new();
     proxies.insert(p.name.clone(), p.clone());
@@ -51,6 +75,7 @@ async fn late_registration_error_is_classified() {
         remote_port: Some(6000),
         custom_domains: None,
         pool_size: 0,
+        compression: Default::default(),
     };
     let mut proxies = std::collections::HashMap::new();
     proxies.insert(p.name.clone(), p.clone());
@@ -80,6 +105,7 @@ fn new_proxy_from_config_maps_fields() {
         remote_port: Some(8022),
         custom_domains: Some(vec!["a.example.com".into()]),
         pool_size: 2,
+        compression: Default::default(),
     };
     let np: NewProxy = new_proxy_from_config(&p);
     assert_eq!(np.proxy_name, "web");

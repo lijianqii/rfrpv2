@@ -17,6 +17,7 @@ fn tcp_proxy(local_port: u16) -> ClientProxy {
         remote_port: Some(8080),
         custom_domains: None,
         pool_size: 0,
+        compression: Default::default(),
     }
 }
 
@@ -59,6 +60,7 @@ async fn local_service_unreachable_closes_gracefully() {
                 remote_port: Some(8080),
                 custom_domains: None,
                 pool_size: 0,
+                compression: Default::default(),
             },
         )]),
         false,
@@ -167,6 +169,7 @@ async fn udp_work_conn_sends_start_frame_and_ends_on_eof() {
                 remote_port: Some(9000),
                 custom_domains: None,
                 pool_size: 0,
+                compression: Default::default(),
             },
         )]),
         false,

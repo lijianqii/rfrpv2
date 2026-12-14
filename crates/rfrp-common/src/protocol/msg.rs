@@ -65,6 +65,12 @@ pub struct LoginResp {
     /// 旧版服务端不填该字段时，客户端按“沿用自己声明的版本”处理。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<u8>,
+    /// 服务端支持的最高压缩等级（0/省略 = 不支持）。
+    ///
+    /// 客户端按 `min(代理配置, compression_max)` 决定工作连接压缩等级；
+    /// 旧服务端不填该字段，客户端自动回退为不压缩。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression_max: Option<u8>,
 }
 
 /// 注册单个代理（C→S）。DESIGN §6.2。
@@ -194,6 +200,11 @@ pub struct StartWorkConn {
     /// 工作连接鉴权令牌（来自 `LoginResp.work_conn_token`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work_conn_token: Option<String>,
+    /// 本工作连接使用的压缩等级（0/省略 = 原始流）。
+    ///
+    /// 只允许 TCP/UDP 代理；服务端校验等级不超过 `LoginResp.compression_max`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression_level: Option<u8>,
 }
 
 /// 主动关闭通知（双向，控制连接层）。`reason` 可选。
@@ -308,6 +319,7 @@ mod tests {
             work_conn_tls: None,
             work_conn_token: None,
             protocol_version: None,
+            compression_max: None,
         });
         let json = String::from_utf8(m.to_frame().unwrap().payload).unwrap();
         assert!(!json.contains("session_id"));
@@ -324,6 +336,7 @@ mod tests {
             work_conn_tls: None,
             work_conn_token: None,
             protocol_version: None,
+            compression_max: None,
         });
         let json = String::from_utf8(m.to_frame().unwrap().payload).unwrap();
         assert!(json.contains("version mismatch"));
@@ -368,6 +381,7 @@ mod tests {
             proxy_name: "ssh".into(),
             work_id: 7,
             work_conn_token: None,
+            compression_level: None,
         }));
         roundtrip(Message::Close(Close {
             reason: Some("shutdown".into()),
@@ -410,6 +424,25 @@ mod tests {
             serde_json::from_str::<ProxyType>(r#""ftp""#).unwrap(),
             ProxyType::Unknown
         );
+    }
+
+    #[test]
+    fn compression_fields_roundtrip() {
+        let login = Message::LoginResp(LoginResp {
+            ok: true,
+            compression_max: Some(3),
+            ..Default::default()
+        });
+        let json = String::from_utf8(login.to_frame().unwrap().payload).unwrap();
+        assert!(json.contains("\"compression_max\":3"), "{json}");
+        roundtrip(login);
+
+        roundtrip(Message::StartWorkConn(StartWorkConn {
+            proxy_name: "ssh".into(),
+            work_id: 7,
+            work_conn_token: Some("tok".into()),
+            compression_level: Some(2),
+        }));
     }
 
     #[test]

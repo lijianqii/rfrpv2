@@ -3,6 +3,37 @@
 mod common;
 
 use common::*;
+use rfrp_common::config::CompressionLevel;
+
+#[tokio::test]
+async fn udp_proxy_compression_levels_roundtrip() {
+    for level in [
+        CompressionLevel::Low,
+        CompressionLevel::Medium,
+        CompressionLevel::High,
+    ] {
+        let echo_port = spawn_udp_echo().await;
+        let (srv, addr) = start_server(server_config(0)).await;
+        let remote = free_port();
+        let mut proxy = udp_proxy("udp-compressed", echo_port, remote);
+        proxy.compression = level;
+        let cli = start_client(client_config(addr, vec![proxy], None)).await;
+        wait_udp_ready(addr, remote).await;
+
+        assert!(
+            udp_echo(addr, remote, b"hello compressed udp").await,
+            "small compressed udp packet failed ({level:?})"
+        );
+        let big = vec![0xABu8; 1400];
+        assert!(
+            udp_echo(addr, remote, &big).await,
+            "large compressed udp packet failed ({level:?})"
+        );
+
+        srv.abort();
+        cli.abort();
+    }
+}
 
 #[tokio::test]
 async fn udp_proxy_roundtrip() {

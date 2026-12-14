@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use rfrp_common::config::ClientConfig;
+use rfrp_common::config::{ClientConfig, CompressionLevel};
 use rfrp_common::constants::STATUS_MAX_CONCURRENT_CONNECTIONS;
 use rfrp_common::util::accept::AcceptRetry;
 use rfrp_common::util::http::{html_escape, read_request_head, write_response, RequestHead};
@@ -156,6 +156,9 @@ fn status_json(cfg: &ClientConfig, metrics: &Arc<ClientMetrics>) -> serde_json::
         .iter()
         .map(|p| {
             let status = metrics.proxy_state(&p.name);
+            let effective =
+                CompressionLevel::from_wire(p.compression.wire().min(metrics.compression_max()))
+                    .unwrap_or(CompressionLevel::Off);
             json!({
                 "name": p.name,
                 "kind": serde_json::to_value(p.r#type).unwrap_or_default(),
@@ -163,6 +166,8 @@ fn status_json(cfg: &ClientConfig, metrics: &Arc<ClientMetrics>) -> serde_json::
                 "remote_port": p.remote_port,
                 "domains": p.custom_domains,
                 "pool_size": p.pool_size,
+                "compression": p.compression.as_str(),
+                "compression_effective": effective.as_str(),
                 "state": status.state.as_str(),
                 "last_error": status.last_error,
             })
@@ -177,6 +182,7 @@ fn status_json(cfg: &ClientConfig, metrics: &Arc<ClientMetrics>) -> serde_json::
         "tls": cfg.client.tls_enable,
         "work_conn_tls": metrics.work_conn_tls(),
         "work_conn_tls_configured": cfg.client.work_conn_tls,
+        "compression_max": metrics.compression_max(),
         "proxies": proxies,
         "metrics": {
             "reconnects_total": metrics.reconnects_total.load(std::sync::atomic::Ordering::Relaxed),

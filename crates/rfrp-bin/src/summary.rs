@@ -93,6 +93,7 @@ pub fn log_client_summary(cfg: &rfrp_common::config::ClientConfig, log: &LogOver
             remote_port = ?p.remote_port,
             domains = ?p.custom_domains,
             pool_size = p.pool_size,
+            compression = ?p.compression,
             "proxy configured"
         );
     }
@@ -175,8 +176,14 @@ pub fn print_client_config_summary(
             (None, None) => String::new(),
         };
         println!(
-            "    - {} {:?} {}:{} {} pool_size={}",
-            p.name, p.r#type, p.local_ip, p.local_port, remote, p.pool_size
+            "    - {} {:?} {}:{} {} pool_size={} compression={}",
+            p.name,
+            p.r#type,
+            p.local_ip,
+            p.local_port,
+            remote,
+            p.pool_size,
+            p.compression.as_str()
         );
     }
 }

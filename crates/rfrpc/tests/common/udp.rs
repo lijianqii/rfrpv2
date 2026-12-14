@@ -31,6 +31,7 @@ pub fn udp_proxy(name: &str, local_port: u16, remote_port: u16) -> ClientProxy {
         remote_port: Some(remote_port),
         custom_domains: None,
         pool_size: 0,
+        compression: Default::default(),
     }
 }
 

@@ -20,6 +20,7 @@ use rfrp_common::protocol::msg::*;
 use rfrp_common::util::accept::AcceptRetry;
 use rfrp_common::util::control::{send_with_timeout_reserved, CONTROL_HEARTBEAT_RESERVE};
 use rfrp_common::util::udp::{enlarge_recv_buffer, write_udp_frames_buffered, UdpFrameBuf};
+use tokio::io::AsyncWriteExt;
 use tokio::net::UdpSocket;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
@@ -770,6 +771,11 @@ pub async fn handle_udp_work_conn(
                 };
                 if let Err(e) = write {
                     tracing::warn!(work_id, error = %e, "udp write frames error");
+                    break;
+                }
+                // 压缩流可能把本批数据留在块缓冲中；UDP 交互不能等下一批或缓冲区满。
+                if let Err(e) = stream.flush().await {
+                    tracing::warn!(work_id, error = %e, "udp flush frames error");
                     break;
                 }
                 recycle_packets(&proxy.packet_pool, &mut batch);

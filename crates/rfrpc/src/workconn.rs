@@ -14,6 +14,7 @@ use rfrp_common::error::{Error, Result};
 use rfrp_common::protocol::frame::FrameCodec;
 use rfrp_common::protocol::msg::*;
 use rfrp_common::util::bridge::bridge;
+use rfrp_common::util::compression::maybe_compress;
 use rfrp_common::util::stream::BoxedStream;
 use rfrp_common::util::tcp::configure_tcp_stream;
 use rfrp_common::util::udp::{append_udp_frame, enlarge_recv_buffer, UdpFrameBuf};
@@ -45,6 +46,7 @@ pub async fn handle_work_conn(req: ReqWorkConn, state: Arc<ClientState>) -> Resu
             return Ok(());
         }
     };
+    let compression = state.compression_level_for(&req.proxy_name);
 
     // 工作连接到服务端；根据 LoginResp 下发的偏好决定是否 TLS（DESIGN §6.5）。
     // 整个建连流程共用一个总截止时间，避免“每段都 8s”累计超过服务端 10s pending 窗口。
@@ -127,6 +129,7 @@ pub async fn handle_work_conn(req: ReqWorkConn, state: Arc<ClientState>) -> Resu
             proxy_name: req.proxy_name.clone(),
             work_id: req.work_id,
             work_conn_token,
+            compression_level: (compression > 0).then_some(compression),
         })
         .to_frame()?;
         match timeout_at(deadline, framed.send(frame)).await {
@@ -142,9 +145,12 @@ pub async fn handle_work_conn(req: ReqWorkConn, state: Arc<ClientState>) -> Resu
                 return Ok(());
             }
         }
-        let work_stream = framed.into_inner();
+        let work_stream = maybe_compress(framed.into_inner(), compression)?;
         state.metrics.inc_work_conn();
-        tracing::debug!(proxy = %req.proxy_name, work_id = req.work_id, tls = use_tls, "udp work connection established");
+        tracing::debug!(
+            proxy = %req.proxy_name, work_id = req.work_id, tls = use_tls,
+            compression, "udp work connection established"
+        );
         return udp_bridge(work_stream, local, &req).await;
     }
 
@@ -186,6 +192,7 @@ pub async fn handle_work_conn(req: ReqWorkConn, state: Arc<ClientState>) -> Resu
         proxy_name: req.proxy_name.clone(),
         work_id: req.work_id,
         work_conn_token,
+        compression_level: (compression > 0).then_some(compression),
     })
     .to_frame()?;
     match timeout_at(deadline, framed.send(frame)).await {
@@ -201,11 +208,14 @@ pub async fn handle_work_conn(req: ReqWorkConn, state: Arc<ClientState>) -> Resu
             return Ok(());
         }
     }
-    // 首帧之后为透传字节，取回原始流（明文或 TLS）。
-    let work_stream = framed.into_inner();
+    // 首帧之后为透传字节，取回原始流（明文或 TLS）；按代理配置决定是否压缩。
+    let work_stream = maybe_compress(framed.into_inner(), compression)?;
 
     state.metrics.inc_work_conn();
-    tracing::debug!(proxy = %req.proxy_name, work_id = req.work_id, tls = use_tls, "work connection established");
+    tracing::debug!(
+        proxy = %req.proxy_name, work_id = req.work_id, tls = use_tls,
+        compression, "work connection established"
+    );
     let _ = bridge(work_stream, local).await;
     tracing::debug!(proxy = %req.proxy_name, work_id = req.work_id, "work bridge finished");
     Ok(())
@@ -288,6 +298,11 @@ async fn udp_bridge(
                         }
                         if let Err(e) = work_stream.write_all(&write_buf).await {
                             tracing::warn!(proxy = %req.proxy_name, error = %e, "udp write frames error");
+                            break;
+                        }
+                        // 压缩流可能缓冲本批数据；UDP 交互需要立即下发。
+                        if let Err(e) = work_stream.flush().await {
+                            tracing::warn!(proxy = %req.proxy_name, error = %e, "udp flush frames error");
                             break;
                         }
                     }

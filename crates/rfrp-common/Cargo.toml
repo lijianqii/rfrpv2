@@ -23,6 +23,7 @@ tokio-util = { workspace = true }
 futures = { workspace = true }
 parking_lot = { workspace = true }
 httparse = { workspace = true }
+flate2 = { workspace = true }
 rustls = { workspace = true }
 tokio-rustls = { workspace = true }
 webpki-roots = { workspace = true }

@@ -4,6 +4,7 @@
 use parking_lot::Mutex;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result as AnyResult;
@@ -55,6 +56,8 @@ pub struct ClientState {
     pub work_conn_tls: Mutex<bool>,
     /// 工作连接鉴权令牌（来自 LoginResp，随 StartWorkConn 上送）。
     pub work_conn_token: Mutex<Option<String>>,
+    /// 服务端支持的最高压缩等级（来自 LoginResp；旧服务端为 0）。
+    pub compression_max: AtomicU8,
     /// 正在建立/使用中的按需工作连接 `(proxy_name, work_id)`。
     ///
     /// 服务端在 10s pending 窗口内每 3s 重发 `ReqWorkConn`；客户端必须去重，
@@ -71,6 +74,15 @@ pub struct ClientState {
 }
 
 impl ClientState {
+    /// 某个代理在本次会话实际使用的压缩等级（`min(代理配置, 服务端上限)`）。
+    pub fn compression_level_for(&self, proxy_name: &str) -> u8 {
+        let server_max = self.compression_max.load(Ordering::Relaxed);
+        self.proxies
+            .get(proxy_name)
+            .map(|p| p.compression.wire().min(server_max))
+            .unwrap_or(0)
+    }
+
     /// 缓存一个没有 waiter 的 NewProxyResp（注册已超时/接收端已放弃）。
     ///
     /// 上限 256：代理数本身受配置与服务端上限约束，这里的上限只防止异常对端
@@ -403,6 +415,7 @@ impl Client {
             tls,
             work_conn_tls: Mutex::new(self.config.client.work_conn_tls),
             work_conn_token: Mutex::new(None),
+            compression_max: AtomicU8::new(0),
             inflight_work: Mutex::new(HashSet::new()),
             preheat_limit: Arc::new(tokio::sync::Semaphore::new(PREHEAT_MAX_CONCURRENT)),
             metrics: self.metrics.clone(),
@@ -464,6 +477,23 @@ impl Client {
                     *state.work_conn_tls.lock() = work_tls;
                     self.metrics.set_work_conn_tls(work_tls);
                     *state.work_conn_token.lock() = resp.work_conn_token.clone();
+                    // 服务端能力上限：旧服务端不填该字段时按 0（不支持）处理。
+                    let compression_max = resp
+                        .compression_max
+                        .unwrap_or(0)
+                        .min(rfrp_common::constants::MAX_COMPRESSION_LEVEL);
+                    state
+                        .compression_max
+                        .store(compression_max, Ordering::Relaxed);
+                    self.metrics.set_compression_max(compression_max);
+                    if compression_max == 0
+                        && self.config.proxies.iter().any(|p| p.compression.wire() > 0)
+                    {
+                        tracing::info!(
+                            "server does not advertise compression support; \
+                             configured proxies will use raw work connections"
+                        );
+                    }
                     // 协商结果回传（DESIGN §6.4）：旧服务端不填该字段时按“沿用自己声明的版本”处理。
                     let negotiated = resp.protocol_version.unwrap_or(PROTOCOL_VERSION);
                     if negotiated != PROTOCOL_VERSION {
@@ -1071,6 +1101,7 @@ pub(crate) fn test_state(
         tls: None,
         work_conn_tls: Mutex::new(work_conn_tls),
         work_conn_token: Mutex::new(None),
+        compression_max: AtomicU8::new(rfrp_common::constants::MAX_COMPRESSION_LEVEL),
         inflight_work: Mutex::new(HashSet::new()),
         preheat_limit: Arc::new(tokio::sync::Semaphore::new(PREHEAT_MAX_CONCURRENT)),
         metrics: Arc::new(crate::metrics::ClientMetrics::new()),

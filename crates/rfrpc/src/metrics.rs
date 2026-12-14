@@ -3,7 +3,7 @@
 //! 进程级、跨重连累计；控制循环与工作连接任务共享同一实例。
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::time::Instant;
 
 use parking_lot::Mutex;
@@ -64,6 +64,8 @@ pub struct ClientMetrics {
     pub rtt_ms: AtomicU64,
     /// 当前会话实际使用的工作连接 TLS（服务端 LoginResp 偏好覆盖后的值）。
     pub work_conn_tls_actual: AtomicBool,
+    /// 服务端支持的最高压缩等级（0=不支持，旧服务端）。
+    pub compression_max: AtomicU8,
     /// 代理注册失败次数（含可重试与不可重试）。
     pub proxy_register_failures_total: AtomicU64,
     /// 后台重试后注册成功的代理数。
@@ -88,6 +90,7 @@ impl ClientMetrics {
             work_conn_failures_total: AtomicU64::new(0),
             rtt_ms: AtomicU64::new(0),
             work_conn_tls_actual: AtomicBool::new(false),
+            compression_max: AtomicU8::new(0),
             proxy_register_failures_total: AtomicU64::new(0),
             proxy_register_retry_success_total: AtomicU64::new(0),
             proxy_states: Mutex::new(HashMap::new()),
@@ -123,6 +126,14 @@ impl ClientMetrics {
 
     pub fn work_conn_tls(&self) -> bool {
         self.work_conn_tls_actual.load(Ordering::Relaxed)
+    }
+
+    pub fn set_compression_max(&self, level: u8) {
+        self.compression_max.store(level, Ordering::Relaxed);
+    }
+
+    pub fn compression_max(&self) -> u8 {
+        self.compression_max.load(Ordering::Relaxed)
     }
 
     pub fn inc_reconnect(&self) {
@@ -192,6 +203,9 @@ impl ClientMetrics {
              # HELP rfrp_client_work_conn_tls Whether work connections actually use TLS (1/0).\n\
              # TYPE rfrp_client_work_conn_tls gauge\n\
              rfrp_client_work_conn_tls {}\n\
+             # HELP rfrp_client_compression_max Server-advertised maximum compression level (0=off).\n\
+             # TYPE rfrp_client_compression_max gauge\n\
+             rfrp_client_compression_max {}\n\
              # HELP rfrp_client_reconnects_total Control connection reconnects.\n\
              # TYPE rfrp_client_reconnects_total counter\n\
              rfrp_client_reconnects_total {}\n\
@@ -211,6 +225,7 @@ impl ClientMetrics {
             self.rtt_ms(),
             u8::from(self.is_connected()),
             u8::from(self.work_conn_tls()),
+            self.compression_max(),
             self.reconnects_total.load(Ordering::Relaxed),
             self.work_conns_total.load(Ordering::Relaxed),
             self.work_conn_failures_total.load(Ordering::Relaxed),
@@ -234,6 +249,7 @@ mod tests {
 
         m.set_connected(true);
         m.set_work_conn_tls(true);
+        m.set_compression_max(3);
         m.inc_reconnect();
         m.inc_work_conn();
         m.inc_work_conn_failure();
@@ -243,6 +259,7 @@ mod tests {
         let text = m.render();
         assert!(text.contains("rfrp_client_connected 1"));
         assert!(text.contains("rfrp_client_work_conn_tls 1"));
+        assert!(text.contains("rfrp_client_compression_max 3"));
         assert!(text.contains("rfrp_client_reconnects_total 1"));
         assert!(text.contains("rfrp_client_work_conns_total 1"));
         assert!(text.contains("rfrp_client_work_conn_failures_total 1"));
