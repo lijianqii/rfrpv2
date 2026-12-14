@@ -2,9 +2,11 @@
 
 use super::*;
 use futures::StreamExt;
-use rfrp_common::config::ClientProxy;
+use rfrp_common::config::{ClientProxy, CompressionLevel};
 use rfrp_common::protocol::msg::ProxyType;
+use rfrp_common::util::compression::maybe_compress;
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -146,6 +148,134 @@ async fn tcp_work_conn_sends_start_frame_and_bridges() {
     assert_eq!(&reply[..n], b"ping");
 
     // 关闭工作连接 → 桥接退出 → 任务正常 Ok 返回。
+    drop(work);
+    assert!(task.await.unwrap().is_ok());
+    echo.await.unwrap();
+}
+
+#[tokio::test]
+async fn start_frame_uses_capped_compression_level() {
+    // 服务端上限低于代理配置：StartWorkConn 必须携带 min(high, 1)=low，
+    // 且双方按该等级压缩后仍能正常桥接。
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_addr = server.local_addr().unwrap();
+    let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_port = local.local_addr().unwrap().port();
+    let mut proxy = tcp_proxy(local_port);
+    proxy.compression = CompressionLevel::High;
+    let state = crate::client::test_state(
+        server_addr,
+        "r",
+        HashMap::from([("web".to_string(), proxy)]),
+        false,
+    );
+    state.compression_max.store(1, Ordering::Relaxed);
+
+    let task = tokio::spawn(handle_work_conn(
+        ReqWorkConn {
+            proxy_name: "web".into(),
+            work_id: 7,
+        },
+        state,
+    ));
+
+    let (work, _) = server.accept().await.unwrap();
+    let (mut local_conn, _) = local.accept().await.unwrap();
+    let echo = tokio::spawn(async move {
+        let mut buf = [0u8; 16];
+        loop {
+            match local_conn.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if local_conn.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let mut framed = Framed::new(work, FrameCodec);
+    let frame = framed.next().await.unwrap().expect("start frame");
+    match Message::from_frame(&frame).unwrap() {
+        Message::StartWorkConn(s) => {
+            assert_eq!(s.work_id, 7);
+            assert_eq!(s.compression_level, Some(1));
+        }
+        other => panic!("expected StartWorkConn, got {other:?}"),
+    }
+
+    let mut peer = maybe_compress(framed.into_inner(), 1).unwrap();
+    peer.write_all(b"ping").await.unwrap();
+    peer.flush().await.unwrap();
+    let mut reply = [0u8; 4];
+    peer.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"ping");
+
+    drop(peer);
+    assert!(task.await.unwrap().is_ok());
+    echo.await.unwrap();
+}
+
+#[tokio::test]
+async fn old_server_disables_compression_for_high_proxy() {
+    // 旧服务端不填 compression_max：即使代理配置 high，StartWorkConn 也必须
+    // 省略 compression_level，数据面保持原始流。
+    let server = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server_addr = server.local_addr().unwrap();
+    let local = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let local_port = local.local_addr().unwrap().port();
+    let mut proxy = tcp_proxy(local_port);
+    proxy.compression = CompressionLevel::High;
+    let state = crate::client::test_state(
+        server_addr,
+        "r",
+        HashMap::from([("web".to_string(), proxy)]),
+        false,
+    );
+    state.compression_max.store(0, Ordering::Relaxed);
+
+    let task = tokio::spawn(handle_work_conn(
+        ReqWorkConn {
+            proxy_name: "web".into(),
+            work_id: 8,
+        },
+        state,
+    ));
+
+    let (work, _) = server.accept().await.unwrap();
+    let (mut local_conn, _) = local.accept().await.unwrap();
+    let echo = tokio::spawn(async move {
+        let mut buf = [0u8; 16];
+        loop {
+            match local_conn.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(n) => {
+                    if local_conn.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+
+    let mut framed = Framed::new(work, FrameCodec);
+    let frame = framed.next().await.unwrap().expect("start frame");
+    match Message::from_frame(&frame).unwrap() {
+        Message::StartWorkConn(s) => {
+            assert_eq!(s.work_id, 8);
+            assert_eq!(s.compression_level, None);
+        }
+        other => panic!("expected StartWorkConn, got {other:?}"),
+    }
+
+    let mut work = framed.into_inner();
+    work.write_all(b"ping").await.unwrap();
+    work.flush().await.unwrap();
+    let mut reply = [0u8; 4];
+    work.read_exact(&mut reply).await.unwrap();
+    assert_eq!(&reply, b"ping");
+
     drop(work);
     assert!(task.await.unwrap().is_ok());
     echo.await.unwrap();

@@ -29,6 +29,12 @@ async fn udp_proxy_compression_levels_roundtrip() {
             udp_echo(addr, remote, &big).await,
             "large compressed udp packet failed ({level:?})"
         );
+        // 60000 B + 4 B length 帧超过 64 KiB 压缩块边界，验证 UDP 跨块分帧。
+        let huge = vec![0xCDu8; 60_000];
+        assert!(
+            udp_echo(addr, remote, &huge).await,
+            "multi-block compressed udp packet failed ({level:?})"
+        );
 
         srv.abort();
         cli.abort();

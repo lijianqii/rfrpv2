@@ -26,6 +26,21 @@ fn tcp_proxy_compression_levels_parse() {
 }
 
 #[test]
+fn udp_proxy_compression_parses() {
+    let p = proxy(
+        r#"
+        name = "rdp-udp"
+        type = "udp"
+        local_port = 3389
+        remote_port = 6000
+        compression = "high"
+    "#,
+    );
+    assert_eq!(p.compression, CompressionLevel::High);
+    p.validate().unwrap();
+}
+
+#[test]
 fn vhost_proxy_rejects_compression() {
     let p = proxy(
         r#"

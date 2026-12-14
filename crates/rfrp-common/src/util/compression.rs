@@ -340,7 +340,43 @@ fn invalid_data(msg: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
+    use tokio::sync::Semaphore;
+
+    fn header(flags: u8, raw_len: u32, data_len: u32) -> [u8; COMPRESSION_HEADER_LEN] {
+        let mut h = [0u8; COMPRESSION_HEADER_LEN];
+        h[0] = flags;
+        h[1..5].copy_from_slice(&raw_len.to_be_bytes());
+        h[5..9].copy_from_slice(&data_len.to_be_bytes());
+        h
+    }
+
+    fn deflate(data: &[u8]) -> Vec<u8> {
+        let mut encoder =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::new(6));
+        encoder.write_all(data).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    async fn decode_wire(
+        flags: u8,
+        raw_len: u32,
+        data_len: u32,
+        payload: &[u8],
+    ) -> io::Result<Vec<u8>> {
+        let (mut raw_writer, raw_reader) = duplex(COMPRESSION_BLOCK_SIZE + 1024);
+        raw_writer
+            .write_all(&header(flags, raw_len, data_len))
+            .await
+            .unwrap();
+        raw_writer.write_all(payload).await.unwrap();
+        drop(raw_writer);
+        let mut reader = CompressedStream::new(raw_reader, CompressionLevel::Low);
+        let mut out = Vec::new();
+        reader.read_to_end(&mut out).await?;
+        Ok(out)
+    }
 
     async fn roundtrip(data: &[u8], level: CompressionLevel) {
         let (a, b) = duplex(256 * 1024);
@@ -367,6 +403,106 @@ mod tests {
         ] {
             roundtrip(&text, level).await;
         }
+    }
+
+    #[tokio::test]
+    async fn exact_block_boundaries_roundtrip() {
+        for len in [COMPRESSION_BLOCK_SIZE, COMPRESSION_BLOCK_SIZE + 1] {
+            let data = vec![b'a'; len];
+            roundtrip(&data, CompressionLevel::Medium).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn tiny_inner_buffers_and_partial_reads_roundtrip() {
+        let data = b"backpressure payload ".repeat(2048);
+        let (a, b) = duplex(1);
+        let mut writer = CompressedStream::new(a, CompressionLevel::Medium);
+        let mut reader = CompressedStream::new(b, CompressionLevel::Medium);
+        let payload = data.clone();
+        let writer_task = tokio::spawn(async move {
+            writer.write_all(&payload).await.unwrap();
+            writer.shutdown().await.unwrap();
+        });
+        let mut got = Vec::new();
+        loop {
+            let mut buf = [0u8; 7];
+            match reader.read(&mut buf).await.unwrap() {
+                0 => break,
+                n => got.extend_from_slice(&buf[..n]),
+            }
+        }
+        assert_eq!(got, data);
+        writer_task.await.unwrap();
+    }
+
+    #[test]
+    fn raw_fallback_for_tiny_block() {
+        let block = encode_block(b"x", CompressionLevel::Low).unwrap();
+        assert_eq!(block[0], 0, "tiny payload must use raw block");
+        assert_eq!(
+            u32::from_be_bytes([block[1], block[2], block[3], block[4]]),
+            1
+        );
+        assert_eq!(
+            u32::from_be_bytes([block[5], block[6], block[7], block[8]]),
+            1
+        );
+        assert_eq!(&block[COMPRESSION_HEADER_LEN..], b"x");
+    }
+
+    #[tokio::test]
+    async fn truncated_payload_is_rejected() {
+        let err = decode_wire(0, 4, 4, b"ab").await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn oversized_data_len_is_rejected() {
+        let err = decode_wire(0, 0, (COMPRESSION_BLOCK_SIZE as u32) + 1, b"")
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn raw_block_length_mismatch_is_rejected() {
+        let err = decode_wire(0, 4, 5, b"abcde").await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn decompressed_length_mismatch_is_rejected() {
+        let compressed = deflate(b"hello");
+        let err = decode_wire(1, 4, compressed.len() as u32, &compressed)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn invalid_deflate_payload_is_rejected() {
+        let err = decode_wire(1, 16, 3, &[0xff, 0xff, 0xff])
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    }
+
+    #[tokio::test]
+    async fn trailing_garbage_after_block_is_rejected() {
+        let err = decode_wire(0, 1, 1, b"a\xff").await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[tokio::test]
+    async fn compression_permit_is_released_on_drop() {
+        let sem = Arc::new(Semaphore::new(1));
+        let permit = sem.clone().try_acquire_owned().unwrap();
+        let (stream, _peer) = duplex(64);
+        let compressed = maybe_compress_with_permit(stream, 1, Some(permit)).unwrap();
+        assert_eq!(sem.available_permits(), 0);
+        drop(compressed);
+        assert_eq!(sem.available_permits(), 1);
     }
 
     #[tokio::test]

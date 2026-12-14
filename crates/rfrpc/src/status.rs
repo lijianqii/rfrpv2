@@ -247,6 +247,32 @@ fn render_html(cfg: &ClientConfig, metrics: &Arc<ClientMetrics>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rfrp_common::config::{ClientLogSection, ClientProxy, ClientSection};
+    use rfrp_common::protocol::msg::ProxyType;
+
+    #[test]
+    fn status_json_includes_compression_levels() {
+        let cfg = ClientConfig {
+            client: ClientSection::default(),
+            proxies: vec![ClientProxy {
+                name: "ssh".into(),
+                r#type: ProxyType::Tcp,
+                local_ip: "127.0.0.1".into(),
+                local_port: 22,
+                remote_port: Some(6000),
+                custom_domains: None,
+                pool_size: 0,
+                compression: CompressionLevel::High,
+            }],
+            log: ClientLogSection::default(),
+        };
+        let metrics = Arc::new(ClientMetrics::new());
+        metrics.set_compression_max(1);
+        let json = status_json(&cfg, &metrics);
+        assert_eq!(json["compression_max"], 1);
+        assert_eq!(json["proxies"][0]["compression"], "high");
+        assert_eq!(json["proxies"][0]["compression_effective"], "low");
+    }
 
     #[test]
     fn format_host_port_brackets_ipv6() {

@@ -226,6 +226,39 @@ mod tests {
         .unwrap()
     }
 
+    fn start_frame_with_level(
+        proxy_name: &str,
+        work_id: u64,
+        token: Option<&str>,
+        compression_level: Option<u8>,
+    ) -> Frame {
+        Message::StartWorkConn(StartWorkConn {
+            proxy_name: proxy_name.into(),
+            work_id,
+            work_conn_token: token.map(String::from),
+            compression_level,
+        })
+        .to_frame()
+        .unwrap()
+    }
+
+    fn state_with_proxy(
+        name: &str,
+        kind: ProxyType,
+        remote_port: Option<u16>,
+        domains: &[&str],
+    ) -> (Arc<ServerState>, Arc<Session>) {
+        let state = ServerState::new();
+        let session = crate::control::test_session_with_token("r1", "tok").0;
+        session.proxies.lock().insert(
+            name.into(),
+            crate::control::test_entry_with(kind, remote_port, domains),
+        );
+        state.sessions.lock().insert("r1".into(), session.clone());
+        assert!(state.reserve_proxy(name, &session).is_ok());
+        (state, session)
+    }
+
     /// 构造"已登录且已注册 ssh 代理"的状态：`session_for_proxy` 需要它才能校验工作连接。
     pub(super) fn state_with_session(token: &str) -> (Arc<ServerState>, Arc<Session>) {
         let state = ServerState::new();
@@ -289,6 +322,60 @@ mod tests {
         let _client = TcpStream::connect(addr).await.unwrap();
         let (server, _peer) = listener.accept().await.unwrap();
         assert!(handle_work_connection(frame, server, state).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn compressed_work_conn_level_out_of_range_is_rejected() {
+        let (state, session) = state_with_proxy("tcp-x", ProxyType::Tcp, Some(8080), &[]);
+        let frame = start_frame_with_level(
+            "tcp-x",
+            WORK_ID_POOL_RESERVED,
+            Some("tok"),
+            Some(MAX_COMPRESSION_LEVEL + 1),
+        );
+        let (mut client, server) = tokio::io::duplex(64);
+        assert!(handle_work_connection(frame, server, state).await.is_ok());
+        assert!(session.pools.lock().is_empty());
+        let mut buf = [0u8; 1];
+        let n = tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf))
+            .await
+            .expect("rejected work connection should close promptly")
+            .expect("read should succeed");
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn compressed_work_conn_rejected_when_global_quota_exhausted() {
+        let (state, session) = state_with_proxy("tcp-x", ProxyType::Tcp, Some(8080), &[]);
+        state.compression_slots.close();
+        let frame = start_frame_with_level("tcp-x", WORK_ID_POOL_RESERVED, Some("tok"), Some(1));
+        let (mut client, server) = tokio::io::duplex(64);
+        assert!(handle_work_connection(frame, server, state).await.is_ok());
+        assert!(session.pools.lock().is_empty());
+        let mut buf = [0u8; 1];
+        let n = tokio::time::timeout(Duration::from_secs(2), client.read(&mut buf))
+            .await
+            .expect("rejected work connection should close promptly")
+            .expect("read should succeed");
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn compressed_tcp_work_conn_is_pooled_and_counted() {
+        let (state, session) = state_with_proxy("tcp-x", ProxyType::Tcp, Some(8080), &[]);
+        let frame = start_frame_with_level("tcp-x", WORK_ID_POOL_RESERVED, Some("tok"), Some(2));
+        let (_client, server) = tokio::io::duplex(64);
+        assert!(handle_work_connection(frame, server, state.clone())
+            .await
+            .is_ok());
+        assert_eq!(session.pools.lock()["tcp-x"].len(), 1);
+        assert_eq!(
+            state
+                .metrics
+                .compressed_work_conns_total
+                .load(std::sync::atomic::Ordering::Relaxed),
+            1
+        );
     }
 
     #[tokio::test]
