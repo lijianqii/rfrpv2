@@ -11,6 +11,7 @@ cargo-fuzz = true
 bytes = "1"
 libfuzzer-sys = "0.4"
 rfrp-common = { path = "../crates/rfrp-common" }
+tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["codec"] }
 toml = "0.8"
 
@@ -24,6 +25,13 @@ bench = false
 [[bin]]
 name = "config_parse"
 path = "fuzz_targets/config_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "compression_decode"
+path = "fuzz_targets/compression_decode.rs"
 test = false
 doc = false
 bench = false

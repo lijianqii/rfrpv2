@@ -615,6 +615,35 @@ async fn login_ok_returns_session_id_and_registers() {
 }
 
 #[tokio::test]
+async fn login_resp_advertises_server_compression_max() {
+    // 服务端上限由状态携带：默认 high，测试注入 low 后 LoginResp 必须如实下发。
+    let (server_end, client_end) = duplex(8192);
+    let state = ServerState::new();
+    state.compression_max.store(1, Ordering::Relaxed);
+    let task = tokio::spawn(handle_control_login(
+        login_frame("rCompression"),
+        server_end,
+        "127.0.0.1".parse().unwrap(),
+        state,
+        test_config(),
+        Duration::from_secs(30),
+        Duration::from_secs(10),
+    ));
+    let (cr, cw) = split(client_end);
+    let mut cr = FramedRead::new(cr, FrameCodec);
+    let mut cw = FramedWrite::new(cw, FrameCodec);
+    match recv_msg(&mut cr).await {
+        Message::LoginResp(r) => {
+            assert!(r.ok);
+            assert_eq!(r.compression_max, Some(1));
+        }
+        other => panic!("expected LoginResp, got {other:?}"),
+    }
+    send_msg(&mut cw, Message::Close(Close { reason: None })).await;
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn newproxy_rejection_routed_to_resp() {
     // NewProxy 被拒（端口不在允许范围）应经控制循环回 NewProxyResp{ok=false}（§8.1）。
     let (server_end, client_end) = duplex(8192);

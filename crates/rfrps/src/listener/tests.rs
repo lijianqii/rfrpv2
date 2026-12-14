@@ -4,7 +4,9 @@ use super::*;
 use crate::state::PendingWork;
 use crate::work::handle_work_connection;
 use rfrp_common::config::{LogSection, ProxySection, ServerConfig, ServerSection};
+use rfrp_common::util::compression::maybe_compress;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 fn test_config(allow_ports: &str) -> ServerConfig {
@@ -313,6 +315,49 @@ async fn pooled_work_connection_registered() {
         .map(|v| v.len())
         .unwrap_or(0);
     assert_eq!(pooled, 1);
+}
+
+#[tokio::test]
+async fn compressed_pooled_work_conn_probe_replays_data() {
+    // 压缩池化连接探活读到数据时，PrependStream 必须把已解压的字节回灌给用户连接。
+    let state = ServerState::new();
+    let session = test_session("r");
+    register_test_session(&state, &session);
+    state
+        .sessions
+        .lock()
+        .insert(session.run_id.clone(), session.clone());
+    let cfg = test_config("");
+    let np = NewProxy {
+        proxy_name: "ssh".into(),
+        r#type: ProxyType::Tcp,
+        remote_port: Some(free_port()),
+        custom_domains: None,
+    };
+    assert!(register_proxy(&np, &session, &state, &cfg).await.is_ok());
+
+    let (peer, server) = tokio::io::duplex(4096);
+    let frame = Message::StartWorkConn(StartWorkConn {
+        proxy_name: "ssh".into(),
+        work_id: WORK_ID_POOL_RESERVED,
+        work_conn_token: Some(session.work_conn_token.clone()),
+        compression_level: Some(2),
+    })
+    .to_frame()
+    .unwrap();
+    assert!(handle_work_connection(frame, server, state.clone())
+        .await
+        .is_ok());
+    assert_eq!(session.pools.lock().get("ssh").map(|v| v.len()), Some(1));
+
+    let mut peer = maybe_compress(peer, 2).unwrap();
+    peer.write_all(b"x").await.unwrap();
+    peer.flush().await.unwrap();
+
+    let mut pooled = pop_live_pooled(&session, "ssh", &state).expect("live pooled conn");
+    let mut buf = [0u8; 1];
+    pooled.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"x");
 }
 
 #[tokio::test]

@@ -64,6 +64,7 @@ bench-gate:
 fuzz-smoke:
 	cargo +nightly fuzz run frame_decode -- -runs=10000
 	cargo +nightly fuzz run config_parse -- -runs=10000
+	cargo +nightly fuzz run compression_decode -- -runs=10000
 
 # 对协议/鉴权等纯逻辑跑 Miri（需 `rustup +nightly component add miri`）。
 miri:

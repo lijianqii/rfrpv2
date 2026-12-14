@@ -329,7 +329,7 @@ cargo test --all
 ```bash
 make audit       # cargo audit（依赖漏洞/不维护 crate）
 make miri        # 需 nightly + miri：验证鉴权等纯逻辑
-make fuzz-smoke  # 需 nightly + cargo-fuzz：帧解析/配置解析各 1 万次
+make fuzz-smoke  # 需 nightly + cargo-fuzz：帧/配置/压缩解码各 1 万次
 ```
 
 真实进程级 E2E（仅依赖 Python 3 标准库）覆盖：

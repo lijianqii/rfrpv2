@@ -340,6 +340,7 @@ fn invalid_data(msg: impl Into<String>) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
     use std::sync::Arc;
     use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Semaphore;
@@ -542,6 +543,74 @@ mod tests {
         assert!(reader.read_to_end(&mut out).await.is_err());
     }
 
+    struct ZeroWriter;
+
+    impl tokio::io::AsyncWrite for ZeroWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::task::Poll::Ready(Ok(0))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    struct FailingWriter;
+
+    impl tokio::io::AsyncWrite for FailingWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::task::Poll::Ready(Err(io::Error::other("boom")))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn inner_write_zero_is_error() {
+        let mut writer = CompressedStream::new(ZeroWriter, CompressionLevel::Low);
+        writer.write_all(b"x").await.unwrap();
+        let err = writer.flush().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+    }
+
+    #[tokio::test]
+    async fn inner_write_error_is_propagated() {
+        let mut writer = CompressedStream::new(FailingWriter, CompressionLevel::Low);
+        writer.write_all(b"x").await.unwrap();
+        let err = writer.flush().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
     #[test]
     fn level_wire_roundtrip() {
         for level in [
@@ -554,5 +623,41 @@ mod tests {
             assert_eq!(level.as_str(), level.as_str());
         }
         assert!(CompressionLevel::from_wire(4).is_none());
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(128))]
+
+        #[test]
+        fn decode_block_output_is_bounded(
+            flags in any::<u8>(),
+            raw_len in 0usize..=(COMPRESSION_BLOCK_SIZE * 2),
+            data in prop::collection::vec(any::<u8>(), 0..=4096),
+        ) {
+            if let Ok(out) = decode_block(flags, raw_len, &data) {
+                prop_assert!(raw_len <= COMPRESSION_BLOCK_SIZE);
+                prop_assert_eq!(out.len(), raw_len);
+            }
+        }
+
+        #[test]
+        fn encode_decode_roundtrip(
+            data in prop::collection::vec(any::<u8>(), 0..=COMPRESSION_BLOCK_SIZE),
+        ) {
+            for level in [
+                CompressionLevel::Low,
+                CompressionLevel::Medium,
+                CompressionLevel::High,
+            ] {
+                let block = encode_block(&data, level).unwrap();
+                let flags = block[0];
+                let raw_len = u32::from_be_bytes([block[1], block[2], block[3], block[4]]);
+                let data_len = u32::from_be_bytes([block[5], block[6], block[7], block[8]]);
+                prop_assert_eq!(block.len(), COMPRESSION_HEADER_LEN + data_len as usize);
+                let out = decode_block(flags, raw_len as usize, &block[COMPRESSION_HEADER_LEN..])
+                    .unwrap();
+                prop_assert_eq!(&out, &data);
+            }
+        }
     }
 }

@@ -23,7 +23,7 @@ use std::collections::hash_map::{DefaultHasher, Entry};
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -150,6 +150,8 @@ pub struct ServerState {
     pub max_total_pooled_work_conns: AtomicUsize,
     /// 全局压缩工作连接配额；permit 随压缩流 drop 归还。
     pub compression_slots: Arc<tokio::sync::Semaphore>,
+    /// 服务端支持的最高压缩等级（生产默认 high；测试可注入低值）。
+    pub compression_max: AtomicU8,
     /// 控制监听实际绑定的 IP。代理 / vhost 监听复用该地址，避免每次注册都重新
     /// 解析 `bind_addr`（域名解析可能阻塞控制读循环）。
     pub bind_ip: IpAddr,
@@ -199,6 +201,7 @@ impl ServerState {
             max_total_domains: AtomicUsize::new(MAX_TOTAL_DOMAINS),
             max_total_pooled_work_conns: AtomicUsize::new(MAX_TOTAL_POOLED_WORK_CONNS),
             compression_slots: Arc::new(tokio::sync::Semaphore::new(MAX_COMPRESSED_WORK_CONNS)),
+            compression_max: AtomicU8::new(rfrp_common::constants::MAX_COMPRESSION_LEVEL),
             bind_ip,
             pooled_work_conns: AtomicUsize::new(0),
             udp_queue_bytes: Arc::new(AtomicUsize::new(0)),
@@ -887,6 +890,31 @@ mod tests {
 mod global_limit_tests {
     use super::*;
     use crate::control::test_session;
+
+    #[test]
+    fn compression_slots_exhaust_and_release() {
+        let state = ServerState::new();
+        assert_eq!(
+            state.compression_slots.available_permits(),
+            MAX_COMPRESSED_WORK_CONNS
+        );
+        let mut permits = Vec::with_capacity(MAX_COMPRESSED_WORK_CONNS);
+        for _ in 0..MAX_COMPRESSED_WORK_CONNS {
+            permits.push(
+                state
+                    .compression_slots
+                    .clone()
+                    .try_acquire_owned()
+                    .expect("permit"),
+            );
+        }
+        assert!(state.compression_slots.clone().try_acquire_owned().is_err());
+        drop(permits);
+        assert_eq!(
+            state.compression_slots.available_permits(),
+            MAX_COMPRESSED_WORK_CONNS
+        );
+    }
 
     #[test]
     fn proxy_global_limit_is_enforced_and_released() {

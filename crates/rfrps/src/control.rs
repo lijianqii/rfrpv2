@@ -268,7 +268,7 @@ where
             work_conn_tls: Some(config.server.work_conn_tls),
             work_conn_token: Some(work_conn_token),
             protocol_version: Some(negotiated_version),
-            compression_max: Some(rfrp_common::constants::MAX_COMPRESSION_LEVEL),
+            compression_max: Some(state.compression_max.load(Ordering::Relaxed)),
         }),
     )
     .await
