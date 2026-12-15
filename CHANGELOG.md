@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-15
+
 ### Added
 
 - **按代理的工作连接压缩**：`[[proxy]].compression = "off|low|medium|high"`（默认 off），
@@ -15,6 +17,10 @@
   原始块回退），解压输出严格校验；服务端全局最多 1024 条压缩工作连接。
 - **压缩可观测性**：`rfrp_compressed_work_conns_total`、`rfrp_client_compression_max`；
   客户端 `/api/status` 展示每个代理的配置等级与实际生效等级。
+
+### Security
+
+- 升级 `serde_json`、`serde`、`pin-project-lite`，修复 RUSTSEC 告警。
 
 
 ## [0.2.0] - 2026-12-01
@@ -523,6 +529,7 @@
   结构化日志（text/json，stderr/file）、systemd unit 示例、交叉编译发布脚本。
 - 平台：Linux（gnu）、Windows（MinGW-w64）构建产物；`TCP_NODELAY` 全链路启用。
 
-[Unreleased]: https://github.com/lijianqii/rfrpv2/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/lijianqii/rfrpv2/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/lijianqii/rfrpv2/releases/tag/v0.3.0
 [0.2.0]: https://github.com/lijianqii/rfrpv2/releases/tag/v0.2.0
 [0.1.0]: https://github.com/lijianqii/rfrpv2/releases/tag/v0.1.0
