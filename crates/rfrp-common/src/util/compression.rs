@@ -29,6 +29,12 @@ use crate::util::stream::BoxedStream;
 
 const FLAG_COMPRESSED: u8 = 0x01;
 
+#[cfg(test)]
+thread_local! {
+    // 仅测试使用：注入一次编码失败，验证 flush/shutdown 的错误传播分支。
+    static FAIL_NEXT_ENCODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// 把工作连接包装为分块压缩流。`level == 0` 时原样返回。
 pub fn maybe_compress<S>(stream: S, level: u8) -> Result<BoxedStream>
 where
@@ -286,6 +292,10 @@ where
 }
 
 fn encode_block(data: &[u8], level: CompressionLevel) -> io::Result<Vec<u8>> {
+    #[cfg(test)]
+    if FAIL_NEXT_ENCODE.with(|flag| flag.replace(false)) {
+        return Err(io::Error::other("injected encode failure"));
+    }
     let mut encoder = flate2::write::DeflateEncoder::new(
         Vec::with_capacity(data.len()),
         flate2::Compression::new(match level {
@@ -609,6 +619,179 @@ mod tests {
         writer.write_all(b"x").await.unwrap();
         let err = writer.flush().await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    struct ErrorIo;
+
+    impl tokio::io::AsyncRead for ErrorIo {
+        fn poll_read(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            _buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Err(io::Error::other("read")))
+        }
+    }
+
+    impl tokio::io::AsyncWrite for ErrorIo {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    struct FlushErrorWriter;
+
+    impl tokio::io::AsyncWrite for FlushErrorWriter {
+        fn poll_write(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+            buf: &[u8],
+        ) -> std::task::Poll<io::Result<usize>> {
+            std::task::Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Err(io::Error::other("flush")))
+        }
+
+        fn poll_shutdown(
+            self: std::pin::Pin<&mut Self>,
+            _cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<io::Result<()>> {
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn invalid_compression_level_is_rejected() {
+        let (stream, _peer) = duplex(64);
+        assert!(maybe_compress(stream, 4).is_err());
+    }
+
+    #[tokio::test]
+    async fn off_level_returns_raw_stream_without_permit() {
+        let (stream, _peer) = duplex(64);
+        let raw = maybe_compress(stream, 0).unwrap();
+        drop(raw);
+    }
+
+    #[tokio::test]
+    async fn encode_failure_in_poll_write_is_propagated() {
+        let mut writer = CompressedStream::new(ZeroWriter, CompressionLevel::Low);
+        writer.write_buf = vec![0; COMPRESSION_BLOCK_SIZE];
+        FAIL_NEXT_ENCODE.with(|flag| flag.set(true));
+        let err = writer.write_all(b"x").await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[tokio::test]
+    async fn encode_failure_in_flush_is_propagated() {
+        let mut writer = CompressedStream::new(ZeroWriter, CompressionLevel::Low);
+        writer.write_buf = vec![0; 1];
+        FAIL_NEXT_ENCODE.with(|flag| flag.set(true));
+        let err = writer.flush().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[tokio::test]
+    async fn encode_failure_in_shutdown_is_propagated() {
+        let mut writer = CompressedStream::new(ZeroWriter, CompressionLevel::Low);
+        writer.write_buf = vec![0; 1];
+        FAIL_NEXT_ENCODE.with(|flag| flag.set(true));
+        let err = writer.shutdown().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[tokio::test]
+    async fn zero_length_read_and_write_are_noops() {
+        let (a, _b) = duplex(64);
+        let mut stream = CompressedStream::new(a, CompressionLevel::Low);
+        let mut empty = [];
+        let mut read_buf = tokio::io::ReadBuf::new(&mut empty);
+        let read =
+            std::future::poll_fn(|cx| std::pin::Pin::new(&mut stream).poll_read(cx, &mut read_buf))
+                .await;
+        assert!(read.is_ok());
+
+        let n = std::future::poll_fn(|cx| std::pin::Pin::new(&mut stream).poll_write(cx, &[]))
+            .await
+            .unwrap();
+        assert_eq!(n, 0);
+    }
+
+    #[tokio::test]
+    async fn inner_read_error_is_propagated() {
+        let mut stream = CompressedStream::new(ErrorIo, CompressionLevel::Low);
+        let mut out = Vec::new();
+        let err = stream.read_to_end(&mut out).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[tokio::test]
+    async fn poll_write_pending_error_is_propagated() {
+        let mut writer = CompressedStream::new(ZeroWriter, CompressionLevel::Low);
+        let data = vec![b'x'; COMPRESSION_BLOCK_SIZE + 1];
+        let err = writer.write_all(&data).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::WriteZero);
+    }
+
+    #[tokio::test]
+    async fn poll_flush_pending_error_is_propagated() {
+        let mut writer = CompressedStream::new(FailingWriter, CompressionLevel::Low);
+        writer.pending = Some((vec![1, 2, 3], 0));
+        let err = writer.flush().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[tokio::test]
+    async fn poll_shutdown_pending_error_is_propagated() {
+        let mut writer = CompressedStream::new(FailingWriter, CompressionLevel::Low);
+        writer.pending = Some((vec![1, 2, 3], 0));
+        let err = writer.shutdown().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[tokio::test]
+    async fn poll_shutdown_write_error_is_propagated() {
+        let mut writer = CompressedStream::new(FailingWriter, CompressionLevel::Low);
+        writer.write_all(b"x").await.unwrap();
+        let err = writer.shutdown().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[tokio::test]
+    async fn poll_shutdown_inner_flush_error_is_propagated() {
+        let mut writer = CompressedStream::new(FlushErrorWriter, CompressionLevel::Low);
+        let err = writer.shutdown().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Other);
+    }
+
+    #[test]
+    fn encode_block_off_level_is_supported() {
+        let block = encode_block(b"hello", CompressionLevel::Off).unwrap();
+        assert_eq!(block[0], 0, "small block should take raw fallback");
+        assert_eq!(&block[COMPRESSION_HEADER_LEN..], b"hello");
     }
 
     #[test]
